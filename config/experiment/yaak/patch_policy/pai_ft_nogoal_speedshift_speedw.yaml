@@ -1,0 +1,25 @@
+# @package _global_
+
+# B1 + B2 combined (/nasa/alex/docs/5U0ELM6G_IMPROVEMENT_PLAN.md):
+#   - conditional speed-input shift (pai_ft_nogoal_speedshift, f9wluto6);
+#   - speed-change clips over-sampled to half of all draws
+#     (sample_weights block copied from pai_ft_nogoal_speedw, hn8748ho).
+# Everything else matches pai_ft_nogoal (5u0elm6g).
+#
+#   just train experiment=yaak/patch_policy/pai_ft_nogoal_speedshift_speedw \
+#       continuation_artifact=yaak/alex-tmp/model-dfldy2ki:v51
+
+defaults:
+  - /experiment/yaak/patch_policy/pai_ft_nogoal_speedshift
+  - _self_
+
+datamodule:
+  train:
+    sample_weights:
+      _target_: rmind.components.sample_weights.speed_change_weights
+      _partial_: true
+      target_fraction: 0.5
+      accel_threshold: 2.0
+
+wandb:
+  tags: [patch_policy, pai_ft, physicalai_av, continuation, cam90, no_goal, speed_shift, speedw]
