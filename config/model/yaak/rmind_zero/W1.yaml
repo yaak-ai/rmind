@@ -653,7 +653,7 @@ objectives:
       dim: ${encoder_embedding_dim}
       latent_index: -1
       max_tokens: 32
-      # current speed (bin of the shared speed tokenizer at T-1) added to BOS; zero-initialized
+      # current speed (bin of the shared speed tokenizer at T-1) added to BOS; N(0, 0.02) init
       speed_embedding:
         _target_: rmind.components.nn.Embedding
         num_embeddings: ${speed_bins}

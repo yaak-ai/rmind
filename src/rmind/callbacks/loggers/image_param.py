@@ -20,6 +20,14 @@ from .common import (
 )
 
 
+def safe_pairwise_cosine_similarity(x: Tensor, eps: float = 1e-8) -> Tensor:
+    """(n, d) -> (n, n) cosine similarity; all-zero rows (e.g. a zero-initialized embedding's unseen bins)
+    give 0 instead of NaN."""
+    x = x.detach().float()  # never in place: for float32 params .float() is the parameter itself
+    unit = x / x.norm(dim=-1, keepdim=True).clamp_min(eps)
+    return unit @ unit.T
+
+
 @final
 class WandbImageParamLogger(SafeCallback):
     @validate_call

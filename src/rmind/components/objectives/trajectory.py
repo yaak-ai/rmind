@@ -8,8 +8,9 @@ cross-entropy); `predict` decodes greedily and returns the poses.
 
 Optional speed conditioning (`speed_embedding` + `speed_source`): the ego speed at the last timestep
 (its bin from the episode's speed tokenizer) is embedded and added to the BOS position, so the plan
-starts from the measured speed instead of the speed the latent perceives. The embedding is zero-
-initialized: a checkpoint trained without it decodes identically until fine-tuning moves it.
+starts from the measured speed instead of the speed the latent perceives. The embedding starts small
+and random (N(0, 0.02), as the token / position embeddings); `speed_embedding_zero_init=True` starts it at
+zero instead, so a checkpoint trained without it decodes identically until fine-tuning moves it.
 """
 
 from collections.abc import Set as AbstractSet
@@ -67,6 +68,7 @@ class TrajectoryObjective(Objective):
         num_samples: int = 0,
         speed_embedding: InstanceOf[nn.Embedding] | None = None,
         speed_source: tuple[str, ...] = ("input_tokens", "continuous", "speed"),
+        speed_embedding_zero_init: bool = False,
     ) -> None:
         super().__init__()
         path = Path(tokenizer_dir)
@@ -112,7 +114,10 @@ class TrajectoryObjective(Objective):
         self.speed_embedding: nn.Embedding | None = speed_embedding
         self.speed_source = speed_source
         if speed_embedding is not None:
-            nn.init.zeros_(speed_embedding.weight)
+            if speed_embedding_zero_init:  # fine-tuning a checkpoint without it: exact warm start
+                nn.init.zeros_(speed_embedding.weight)
+            else:  # small, like the token / position embeddings, so BOS is not swamped
+                nn.init.normal_(speed_embedding.weight, std=0.02)
 
     def _cond(self, episode: Episode) -> Tensor | None:
         """(b, d) BOS conditioning from the episode (speed at the last timestep), or None."""

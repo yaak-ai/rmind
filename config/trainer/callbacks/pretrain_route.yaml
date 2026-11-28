@@ -23,6 +23,17 @@
   apply:
     _target_: torchmetrics.functional.pairwise_cosine_similarity
     _partial_: true
+- _target_: rmind.callbacks.WandbImageParamLogger
+  # BOS speed embedding of the trajectory head (512 bins x 512 bins, 0.25 km/h per bin): neighbouring speeds
+  # should end up similar (a bright band along the diagonal); zero rows = bins not seen yet
+  when: on_train_batch_end
+  every_n_batch: 100
+  key: speed_embedding_similarity
+  select:
+    - [objectives, trajectory, speed_embedding, weight]
+  apply:
+    _target_: rmind.callbacks.loggers.image_param.safe_pairwise_cosine_similarity
+    _partial_: true
 - _target_: rmind.callbacks.WandbWaypointsLogger
   when: on_train_batch_end
   every_n_batch: 100

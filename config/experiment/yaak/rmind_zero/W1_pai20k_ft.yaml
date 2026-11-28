@@ -27,6 +27,10 @@ model:
       - objectives.trajectory.speed_embedding
   objectives:
     modules:
+      trajectory:
+        # exact warm start from a checkpoint trained without the BOS speed embedding (no effect when the
+        # checkpoint has one: its weights overwrite the init)
+        speed_embedding_zero_init: true
       forward_dynamics:
         # PAI has no actions: FWD is conditioned on the ego's realised future trajectory instead -- the 10 poses
         # (3.3 s) from each step as FAST tokens (DCT + BPE), embedded with W1 v9's own TRAJECTORY token + position

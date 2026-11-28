@@ -167,6 +167,7 @@ def test_traceable_decoder_matches_the_tokenizer() -> None:
 
 
 SPEED_BINS = 512
+INIT_STD = 0.02  # speed embedding default init, as the token / position embeddings
 
 
 class _Episode:
@@ -180,13 +181,21 @@ class _Episode:
         return self.bins
 
 
-def _speed_objective() -> TrajectoryObjective:
+def _speed_objective(*, zero_init: bool = True) -> TrajectoryObjective:
     return TrajectoryObjective(
         decoder=_decoder(causal=True),
         tokenizer_dir="assets/fast_trajectory_h10",
         dim=DIM,
         speed_embedding=torch.nn.Embedding(SPEED_BINS, DIM),
+        speed_embedding_zero_init=zero_init,
     )
+
+
+def test_speed_embedding_default_init_is_small_random() -> None:
+    torch.manual_seed(0)
+    w = _speed_objective(zero_init=False).speed_embedding.weight  # ty:ignore[possibly-unbound-attribute]
+    assert torch.count_nonzero(w) == w.numel()
+    assert abs(float(w.std()) - INIT_STD) < INIT_STD / 4
 
 
 def test_speed_conditioning_reads_the_last_timestep_and_starts_as_identity() -> None:
