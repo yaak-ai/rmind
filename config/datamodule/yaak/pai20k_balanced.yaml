@@ -1,0 +1,31 @@
+---
+# PhysicalAI-AV 20k sample (pai_convert frames, waypoints masked by default) for the W1 stage-1 finetune; val = its
+# 198 held-out clips. Train draws windows in proportion to meta/weight (trajectory-length balancing, as yaak/train_balanced).
+defaults:
+  - /dataset/yaak/pai20k_train@train.dataset
+  - /dataset/yaak/pai20k_val@val.dataset
+  - _self_
+
+_target_: rmind.datamodules.GenericDataModule
+train:
+  _target_: rmind.io.weighted_loader.WeightedDataNodeDataLoader
+  weight_key: meta/weight
+  batch_size: 256
+  drop_last: true
+  collate_fn:
+    _target_: rbyte.types.Batch.to_dict
+    _partial_: true
+  pin_memory: true
+  num_workers: 8
+  method: thread
+
+val:
+  _target_: rbyte.dataloader.TorchDataNodeDataLoader
+  batch_size: 128
+  shuffle: true
+  collate_fn:
+    _target_: rbyte.types.Batch.to_dict
+    _partial_: true
+  pin_memory: true
+  num_workers: 2
+  method: thread

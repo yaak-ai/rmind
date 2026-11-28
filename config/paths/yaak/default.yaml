@@ -1,4 +1,9 @@
 ---
 data: /nasa/drives/yaak/data
+nurec_data: /nasa/drives/pai_data/nurec-clips-cam90
+# PhysicalAI-AV 20k sample (rmind.scripts.pai_convert, exp/pai-ft)
+pai_data: /nasa/drives/pai_sample_20k_cam90
+# nearest-Yaak-route waypoints for the PAI 20k clips (rmind.scripts.pai_yaak_routes)
+pai_routes: /nasa/drives/pai_data/pai20k-yaak-routes
 rbyte:
   cache: .rbyte_cache

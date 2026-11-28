@@ -65,6 +65,21 @@ def _log_onnx_artifact(config: Config) -> None:
     logger.info("logged wandb artifact", artifact=artifact_name)
 
 
+def _freeze_vq_init(model: torch.nn.Module) -> None:
+    """vector_quantize_pytorch codebooks branch on their `initted` buffer every forward (a no-op once
+    initialized), which torch.export cannot trace: require every codebook to be initialized and drop
+    the call."""
+    for name, module in model.named_modules():
+        if isinstance(getattr(module, "initted", None), torch.Tensor) and hasattr(
+            module, "init_embed_"
+        ):
+            if not bool(module.initted):
+                msg = f"VQ codebook {name} is not initialized"
+                raise ValueError(msg)
+            module.init_embed_ = lambda *_args, **_kwargs: None
+            logger.debug("froze VQ codebook init", module=name)
+
+
 @hydra.main(version_base=None)
 @torch.inference_mode()
 def main(cfg: DictConfig) -> None:
@@ -99,6 +114,8 @@ def main(cfg: DictConfig) -> None:
             for path, _ in paths_and_leaves
         ]
         logger.debug("inferred output_names", output_names=config.output_names)
+
+    _freeze_vq_init(model)
 
     logger.debug("torch exporting")
     exported_program = torch.export.export(mod=model, args=tuple(args), strict=True)

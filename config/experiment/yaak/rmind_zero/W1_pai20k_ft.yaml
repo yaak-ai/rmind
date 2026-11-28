@@ -1,0 +1,73 @@
+# @package _global_
+# W1 stage-1 fine-tune on the PhysicalAI-AV 20k sample (/nasa/drives/pai_sample_20k_cam90, rmind.scripts.pai_convert:
+# fleet pinhole + fisheye-arc mask, no defish / hood). PAI has no GNSS, so the route is the nearest real Yaak OSM route
+# to each frame's driven path ("map matching against Yaak's map-matched routes", rmind.scripts.pai_yaak_routes).
+# Starts from W1 ve8k6fgo:v9's weights (new run, fresh optimizer and schedule) and fully fine-tunes the encoder stack
+# (route query projection, route->patch latent decoder, world encoder), the TRAJECTORY head and FWD's frame (Gram) and
+# speed decoders, with FWD conditioned on the ego's realised future trajectory (FAST tokens embedded with v9's own
+# TRAJECTORY embeddings, frozen) instead of actions. DINO and the waypoint tokenizer stay frozen. Only TRAJECTORY +
+# FWD run: POLICY / INV would train the encoder on PAI's all-zero pedals and steering.
+# Stage 2: W1_nurec_ft from this checkpoint (real map-matched waypoints).
+defaults:
+  - /experiment/yaak/rmind_zero/W1
+  - override /datamodule: yaak/pai20k_balanced
+  - _self_
+
+# PAI has no CAN: steering is 0, so no bicycle-model heading cleanup of the TRAJECTORY target
+trajectory_target_steering: null
+# route = nearest real Yaak OSM route to each frame's driven path (rmind.scripts.pai_yaak_routes); masked | driven
+pai_route: yaak_nn
+
+model:
+  init_weights:
+    artifact: yaak/rmind/model-ve8k6fgo:v9
+    new_modules:
+      - objectives.forward_dynamics.motion_encoder
+      # BOS speed conditioning: absent in checkpoints trained before it (zero-initialized, so harmless)
+      - objectives.trajectory.speed_embedding
+  objectives:
+    modules:
+      forward_dynamics:
+        # PAI has no actions: FWD is conditioned on the ego's realised future trajectory instead -- the 10 poses
+        # (3.3 s) from each step as FAST tokens (DCT + BPE), embedded with W1 v9's own TRAJECTORY token + position
+        # embeddings (frozen copy, mean-pooled; no new parameters) -- fed through the (now trained) action fusion
+        # like the action tokenizer's code was
+        motion_source: [input, context, trajectory_target]
+        motion_poses: 10
+        motion_encoder:
+          _target_: rmind.components.fast_trajectory.FASTTrajectoryEmbedding
+          tokenizer_dir: assets/fast_trajectory_h10
+          checkpoint: ${model.init_weights.artifact}
+        # speed(t+1) from the world latent only: the motion input already contains the next-step speed
+        aux_context: latent
+  # full fine-tune (no LoRA) of the encoder stack + the FWD and TRAJECTORY heads; DINO and the waypoint tokenizer
+  # stay frozen, POLICY / INV do not run (PAI has no pedals / steering)
+  trainable:
+    - latent.question_projection
+    - latent.latent
+    - latent.world
+    - latent.key_norm
+    - objectives.trajectory
+    # FWD: frame decoder (Gram), speed(t+1) decoder + head, and the action fusion (which now reads the trajectory
+    # embedding); the motion encoder has no parameters, the action tokenizer / projection are unused here
+    - objectives.forward_dynamics.decoder
+    - objectives.forward_dynamics.aux_decoder
+    - objectives.forward_dynamics.aux_heads
+    - objectives.forward_dynamics.action_fusion
+  train_objectives:
+    - trajectory
+    - forward_dynamics
+  optimizer:
+    lr: 1e-4
+  lr_scheduler:
+    interval: step
+    scheduler:
+      _target_: rmind.components.lr_schedulers.get_cosine_schedule_with_warmup
+      num_warmup_steps: 500
+      # 915,847 train windows / batch 256 = 3,578 steps per epoch, x max_epochs (10)
+      num_training_steps: 35780
+
+trainer:
+  max_epochs: 10
+  # pai20k val (198 clips, ~9k windows) twice per epoch
+  val_check_interval: 0.5

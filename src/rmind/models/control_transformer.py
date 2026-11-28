@@ -1,3 +1,4 @@
+from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal, Self, override
 
 import jq  # ty:ignore[unresolved-import]
@@ -48,6 +49,31 @@ class LRSchedulerHydraConfig(BaseModel):
     scheduler: HydraConfig[LRScheduler]
 
 
+class InitWeightsConfig(BaseModel):
+    """Weights-only initialisation for a NEW run (fine-tuning): the model is built from the run's own
+    config, then the checkpoint's `state_dict` is loaded into it. Unlike `ckpt_path` (resume), no
+    optimizer / scheduler / step state is restored."""
+
+    model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True, extra="forbid")
+
+    artifact: str | None = None
+    ckpt_path: str | None = None
+    filename: str = "model.ckpt"
+    strict: bool = True
+    # module paths that are new in this model (not in the checkpoint) and start from their fresh initialisation
+    new_modules: tuple[str, ...] = ()
+
+
+class LoraConfig(BaseModel):
+    """LoRA adapters on the Linear / MultiheadAttention weights under `targets` (module paths)."""
+
+    model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True, extra="forbid")
+
+    targets: tuple[str, ...]
+    rank: int = 16
+    alpha: float = 32.0
+
+
 class PredictionConfig(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True, extra="forbid")
 
@@ -74,6 +100,10 @@ class ControlTransformer(pl.LightningModule, LoadableFromArtifact):
         prediction_config: Annotated[
             PredictionConfig, Field(default_factory=PredictionConfig)
         ],
+        init_weights: InitWeightsConfig | None = None,
+        trainable: tuple[str, ...] | None = None,
+        lora: LoraConfig | None = None,
+        train_objectives: tuple[str, ...] | None = None,
     ) -> None:
         super().__init__()
 
@@ -109,7 +139,136 @@ class ControlTransformer(pl.LightningModule, LoadableFromArtifact):
 
         self.prediction_config = prediction_config
 
+        # `trainable` is kept in the hparams (a fine-tuned checkpoint stays frozen the same way when
+        # training resumes); `init_weights` is not: loading the fine-tuned checkpoint later must not
+        # fetch and load the source weights again
+        if trainable is not None:
+            hparams["trainable"] = list(trainable)
+        if lora is not None:
+            hparams["lora"] = lora.model_dump()
+        if train_objectives is not None:
+            hparams["train_objectives"] = list(train_objectives)
+
         self.save_hyperparameters(hparams)
+
+        # applied in `setup` (fully built model: subclasses such as Zero add modules after this
+        # __init__), before `configure_optimizers`
+        self._init_weights = init_weights
+        self.trainable = trainable
+        self.lora = lora
+        # objectives run (and summed into the loss) in training / validation; None = all
+        self.train_objectives = train_objectives
+        self._finetune_applied = False
+        self.apply_lora()
+
+    def apply_lora(self) -> None:
+        """Register the LoRA adapters (idempotent). Called at the end of __init__ here and again by
+        subclasses that add modules afterwards (Zero's latent), so a checkpoint's state_dict, which has
+        the adapted layout, loads straight back."""
+        if self.lora is not None:
+            from rmind.components.lora import apply_lora  # noqa: PLC0415
+
+            apply_lora(self, self.lora.targets, rank=self.lora.rank, alpha=self.lora.alpha)
+
+    def active_objectives(self) -> dict[str, Module]:
+        if self.train_objectives is None:
+            return dict(self.objectives.items())
+        return {k: v for k, v in self.objectives.items() if k in self.train_objectives}
+
+    @override
+    def setup(self, stage: str) -> None:
+        super().setup(stage)
+        self.apply_finetune_setup()
+
+    def apply_finetune_setup(self) -> None:
+        """Load `init_weights` and freeze all but `trainable` (once)."""
+        if self._finetune_applied:
+            return
+        if self._init_weights is not None:
+            self._load_init_weights(self._init_weights)
+        if self.trainable is not None:
+            self._freeze_except(self.trainable)
+        self._finetune_applied = True
+
+    def _load_init_weights(self, cfg: InitWeightsConfig) -> None:
+        if (cfg.artifact is None) == (cfg.ckpt_path is None):
+            msg = "init_weights: set exactly one of `artifact` or `ckpt_path`"
+            raise ValueError(msg)
+        if cfg.artifact is not None:
+            import wandb  # noqa: PLC0415
+
+            run = wandb.run
+            artifact = (
+                run.use_artifact(cfg.artifact)
+                if run is not None and not run.disabled
+                else wandb.Api().artifact(cfg.artifact, type="model")
+            )
+            path = str(Path(artifact.download()) / cfg.filename)
+        else:
+            path = cfg.ckpt_path
+        state = torch.load(path, map_location="cpu", weights_only=False)["state_dict"]
+        if self.lora is not None:
+            from rmind.components.lora import remap_to_parametrized  # noqa: PLC0415
+
+            state = remap_to_parametrized(state, set(self.state_dict()))
+        result = self.load_state_dict(state, strict=False)
+        # fresh LoRA adapters and declared new modules are expected to be missing
+        missing = [
+            k for k in result.missing_keys
+            if ".lora_" not in k and not any(k.startswith(f"{m}.") for m in cfg.new_modules)
+        ]
+        if cfg.strict and (missing or result.unexpected_keys):
+            msg = f"init_weights: missing {missing[:5]}, unexpected {result.unexpected_keys[:5]}"
+            raise RuntimeError(msg)
+        logger.info(
+            "loaded init weights",
+            source=cfg.artifact or cfg.ckpt_path,
+            missing=len(missing),
+            unexpected=len(result.unexpected_keys),
+            lora_adapters=sum(".lora_A" in k for k in result.missing_keys),
+        )
+
+    def _freeze_except(self, trainable: tuple[str, ...]) -> None:
+        """Only parameters under the `trainable` module paths (e.g. `objectives.trajectory`) train."""
+        matched = set()
+        n_train = 0
+        n_lora = 0
+        for name, param in self.named_parameters():
+            if ".lora_" in name:  # LoRA adapters always train; their base weight (`.original`) stays frozen
+                param.requires_grad_(True)
+                n_lora += param.numel()
+                continue
+            hit = next((t for t in trainable if name == t or name.startswith(f"{t}.")), None)
+            param.requires_grad_(hit is not None)
+            if hit is not None:
+                matched.add(hit)
+                n_train += param.numel()
+        if unmatched := set(trainable) - matched:
+            msg = f"trainable: no parameters under {sorted(unmatched)}"
+            raise ValueError(msg)
+        logger.info(
+            "frozen all but",
+            trainable=list(trainable),
+            trainable_params=n_train,
+            lora_params=n_lora,
+            total_params=sum(p.numel() for p in self.parameters()),
+        )
+
+    @override
+    def train(self, mode: bool = True) -> Self:
+        """With `trainable` set, frozen modules stay in eval mode (no dropout) while the rest trains,
+        so the frozen backbone computes the same features it does at inference."""
+        super().train(mode)
+        if mode and getattr(self, "trainable", None) is not None:
+            done: list[str] = []
+            for name, module in self.named_modules():
+                if not name or any(name.startswith(f"{d}.") for d in done):
+                    continue
+                params = list(module.parameters())
+                if params and not any(p.requires_grad for p in params):
+                    module.eval()
+                    done.append(name)
+        return self
 
     @override
     @_restricted_classmethod
@@ -190,7 +349,7 @@ class ControlTransformer(pl.LightningModule, LoadableFromArtifact):
 
         metrics = TensorDict({
             name: objective.compute_metrics(episode=episode, embedding=embedding)  # ty:ignore[call-non-callable]
-            for name, objective in self.objectives.items()
+            for name, objective in self.active_objectives().items()
         })
 
         losses = metrics.select(*((k, "loss") for k in metrics.keys()))  # noqa: SIM118
@@ -229,7 +388,7 @@ class ControlTransformer(pl.LightningModule, LoadableFromArtifact):
         )
         metrics = TensorDict({
             name: objective.compute_metrics(episode=episode, embedding=embedding)  # ty:ignore[call-non-callable]
-            for name, objective in self.objectives.items()
+            for name, objective in self.active_objectives().items()
         })
 
         losses = metrics.select(*((k, "loss") for k in metrics.keys()))  # noqa: SIM118

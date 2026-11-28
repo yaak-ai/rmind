@@ -1,0 +1,31 @@
+---
+# NuRec curated_train (real PAI-AV + NuRec-rendered front camera, map-matched OSM waypoints) for the W1 finetune;
+# val = val441. Train draws windows in proportion to meta/weight (trajectory-length balancing, as yaak/train_balanced).
+defaults:
+  - /dataset/yaak/nurec_train@train.dataset
+  - /dataset/yaak/nurec_val@val.dataset
+  - _self_
+
+_target_: rmind.datamodules.GenericDataModule
+train:
+  _target_: rmind.io.weighted_loader.WeightedDataNodeDataLoader
+  weight_key: meta/weight
+  batch_size: 256
+  drop_last: true
+  collate_fn:
+    _target_: rbyte.types.Batch.to_dict
+    _partial_: true
+  pin_memory: true
+  num_workers: 8
+  method: thread
+
+val:
+  _target_: rbyte.dataloader.TorchDataNodeDataLoader
+  batch_size: 128
+  shuffle: true
+  collate_fn:
+    _target_: rbyte.types.Batch.to_dict
+    _partial_: true
+  pin_memory: true
+  num_workers: 2
+  method: thread

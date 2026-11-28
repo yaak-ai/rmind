@@ -69,7 +69,7 @@
 # same cadence as the patch-similarity plots (train and val, every 1000th sample id)
 - _target_: rmind.callbacks.loggers.WandbTrajectoryPredictionLogger
   when: on_train_batch_end
-  key: trajectory_predictions
+  key: train/trajectory_predictions
   target_path: [trajectory, _artifacts, target]
   predicted_path: [trajectory, _artifacts, predicted]
   key_path: [trajectory, _artifacts, key]
@@ -78,7 +78,7 @@
   every_n_sample: 1000
 - _target_: rmind.callbacks.loggers.WandbTrajectoryPredictionLogger
   when: on_validation_batch_end
-  key: trajectory_predictions
+  key: val/trajectory_predictions
   target_path: [trajectory, _artifacts, target]
   predicted_path: [trajectory, _artifacts, predicted]
   image_path: [data, cam_front_left]

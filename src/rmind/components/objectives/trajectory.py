@@ -5,6 +5,11 @@ tokenized with the fitted FAST tokenizer (rounded DCT coefficients of the poses,
 `rmind.components.fast_trajectory`). A causal transformer decoder cross-attends to the last
 world latent W(T-1) and predicts the token sequence one token at a time (next-token
 cross-entropy); `predict` decodes greedily and returns the poses.
+
+Optional speed conditioning (`speed_embedding` + `speed_source`): the ego speed at the last timestep
+(its bin from the episode's speed tokenizer) is embedded and added to the BOS position, so the plan
+starts from the measured speed instead of the speed the latent perceives. The embedding is zero-
+initialized: a checkpoint trained without it decodes identically until fine-tuning moves it.
 """
 
 from collections.abc import Set as AbstractSet
@@ -20,7 +25,10 @@ from torch.nn import Module
 
 from rmind.components.containers import ModuleDict
 from rmind.components.episode import Episode
-from rmind.components.fast_trajectory import FASTTrajectoryTokenizer
+from rmind.components.fast_trajectory import (
+    FASTTrajectoryDecoder,
+    FASTTrajectoryTokenizer,
+)
 from rmind.components.objectives.base import (
     Metrics,
     Objective,
@@ -57,6 +65,8 @@ class TrajectoryObjective(Objective):
         decode_on_validation: bool = True,
         tie_embeddings: bool = True,
         num_samples: int = 0,
+        speed_embedding: InstanceOf[nn.Embedding] | None = None,
+        speed_source: tuple[str, ...] = ("input_tokens", "continuous", "speed"),
     ) -> None:
         super().__init__()
         path = Path(tokenizer_dir)
@@ -66,6 +76,8 @@ class TrajectoryObjective(Objective):
         vocab = self.fast.vocab_size
         # special ids after the BPE vocabulary
         self.bos, self.eos, self.pad = vocab, vocab + 1, vocab + 2
+        # traceable token -> pose decode for forward() (ONNX); eager decoding uses self.fast
+        self.fast_decoder = FASTTrajectoryDecoder(self.fast, vocab + 3)
         self.decoder = decoder
         self.key_norm: Module | None = key_norm
         self.token_embedding = nn.Embedding(vocab + 3, dim)
@@ -96,14 +108,31 @@ class TrajectoryObjective(Objective):
         # predict() go to `last_decode_stats`.
         self.num_samples = num_samples
         self.last_decode_stats: dict | None = None
+        # speed conditioning: embedding of the last timestep's speed bin, added at the BOS position
+        self.speed_embedding: nn.Embedding | None = speed_embedding
+        self.speed_source = speed_source
+        if speed_embedding is not None:
+            nn.init.zeros_(speed_embedding.weight)
+
+    def _cond(self, episode: Episode) -> Tensor | None:
+        """(b, d) BOS conditioning from the episode (speed at the last timestep), or None."""
+        if self.speed_embedding is None:
+            return None
+        bins = episode.get(self.speed_source)[:, -1].reshape(-1).long()  # (b,)
+        return self.speed_embedding(bins)
 
     def _key(self, latent: Tensor) -> Tensor:
         key = latent[:, self.latent_index]  # (b, n, d) world latent of one timestep
         return self.key_norm(key) if self.key_norm is not None else key
 
-    def _logits(self, key: Tensor, tokens: Tensor) -> Tensor:
-        """(b, L) input token ids -> (b, L, vocab + 3) next-token logits."""
+    def _logits(self, key: Tensor, tokens: Tensor, cond: Tensor | None = None) -> Tensor:
+        """(b, L) input token ids -> (b, L, vocab + 3) next-token logits; `cond` (b, d) is added at the
+        BOS position (position 0, always BOS)."""
         x = self.token_embedding(tokens) + self.position.weight[: tokens.shape[1]]
+        if cond is not None:
+            first = torch.zeros(tokens.shape[1], 1, dtype=x.dtype, device=x.device)
+            first[0] = 1.0
+            x += cond[:, None, :].to(x.dtype) * first
         h = self.final_norm(self.decoder(x, key, key))
         weight = (
             self.token_embedding.weight if self.tie_embeddings else self.head.weight
@@ -131,7 +160,8 @@ class TrajectoryObjective(Objective):
             :, -1
         ]  # (b, P, 3) trajectory from the last timestep
         inputs, targets = self._encode(poses)
-        logits = self._logits(self._key(latent), inputs)
+        cond = self._cond(episode)
+        logits = self._logits(self._key(latent), inputs, cond)
         valid = targets != IGNORE
         loss = self.losses(logits[valid], targets[valid])
         metrics: dict = {"loss": {"tokens": loss}}
@@ -140,7 +170,7 @@ class TrajectoryObjective(Objective):
                 (logits.argmax(-1) == targets)[valid].float().mean()
             )
             if self.decode_on_validation and not self.training:
-                predicted, _ = self.generate(latent)
+                predicted, _ = self.generate(latent, cond)
                 err = (predicted[..., :2] - poses[..., :2].float()).norm(
                     dim=-1
                 )  # (b, P) metres
@@ -155,32 +185,57 @@ class TrajectoryObjective(Objective):
                 metrics["_artifacts"] = {
                     "target": poses.float().detach(),
                     "key": self._key(latent).detach(),
+                    **({} if cond is None else {"cond": cond.detach()}),
                 }
         return metrics  # ty:ignore[invalid-return-type]
 
     @torch.no_grad()
-    def generate(self, latent: Tensor) -> tuple[Tensor, list[list[int]]]:
+    def generate(self, latent: Tensor, cond: Tensor | None = None) -> tuple[Tensor, list[list[int]]]:
         """Greedy decoding: (b, P, 3) poses and the predicted token ids (without EOS)."""
-        return self.generate_from_key(self._key(latent))
+        return self.generate_from_key(self._key(latent), cond)
 
-    @torch.no_grad()
-    def generate_from_key(self, key: Tensor) -> tuple[Tensor, list[list[int]]]:
-        """Greedy decoding from the (b, n, d) cross-attention keys (the normalized world latent)."""
+    @override
+    def forward(
+        self, *, episode: Episode, embedding: Tensor, latent: Tensor | None = None
+    ) -> TensorDict:
+        """Deployment output (ONNX export): the greedy decode as `poses` (b, P, 3) and its `tokens`
+        (b, max_tokens - 1), EOS-padded.
+
+        Same decode as `predict(PREDICTION_VALUE)` without `num_samples`, but always `max_tokens - 1`
+        steps when exporting (no data-dependent early stop), and the poses come from the traceable
+        `fast_decoder`.
+        """
+        assert latent is not None  # noqa: S101
+        tokens = self._greedy_tokens(self._key(latent), self._cond(episode))
+        return TensorDict({"poses": self.fast_decoder(tokens), "tokens": tokens})
+
+    def _greedy_tokens(self, key: Tensor, cond: Tensor | None = None) -> Tensor:
+        """Greedy decoding from the (b, n, d) cross-attention keys: (b, <= max_tokens - 1) token ids,
+        EOS once a row has ended. Eager decoding stops when every row has ended; export runs all steps.
+        """
         b = key.shape[0]
         tokens = torch.full((b, 1), self.bos, dtype=torch.long, device=key.device)
         done = torch.zeros(b, dtype=torch.bool, device=key.device)
+        never = torch.zeros(
+            self.token_embedding.num_embeddings, dtype=torch.bool, device=key.device
+        )
+        never[[self.bos, self.pad]] = True  # never emitted
         for _ in range(self.max_tokens - 1):
-            logits = self._logits(key, tokens)[:, -1]
-            logits[:, [self.bos, self.pad]] = float("-inf")  # never emitted
+            logits = self._logits(key, tokens, cond)[:, -1].masked_fill(never, float("-inf"))
             nxt = logits.argmax(-1)
             nxt = torch.where(done, torch.full_like(nxt, self.eos), nxt)
             tokens = torch.cat([tokens, nxt[:, None]], 1)
             done |= nxt == self.eos
-            if done.all():
+            if not torch.compiler.is_exporting() and done.all():
                 break
+        return tokens[:, 1:]
+
+    @torch.no_grad()
+    def generate_from_key(self, key: Tensor, cond: Tensor | None = None) -> tuple[Tensor, list[list[int]]]:
+        """Greedy decoding from the (b, n, d) cross-attention keys (the normalized world latent)."""
         ids = [
             row[: row.index(self.eos)] if self.eos in row else row
-            for row in tokens[:, 1:].tolist()
+            for row in self._greedy_tokens(key, cond).tolist()
         ]
         poses = torch.from_numpy(self.fast.decode(ids).astype(np.float32)).to(
             key.device
@@ -189,7 +244,7 @@ class TrajectoryObjective(Objective):
 
     @torch.no_grad()
     def sample_from_key(
-        self, key: Tensor, num_samples: int, temperature: float = 1.0
+        self, key: Tensor, num_samples: int, temperature: float = 1.0, cond: Tensor | None = None
     ) -> tuple[list[list[list[int]]], Tensor]:
         """`num_samples` token sequences per (b, n, d) key: (b, N) id lists (without EOS) and their total
         log-probabilities (b, N) under the model; sequence 0 of each sample is the greedy decode.
@@ -200,6 +255,7 @@ class TrajectoryObjective(Objective):
         b, n = key.shape[0], num_samples
         device = key.device
         keys = key.repeat_interleave(n, 0)
+        conds = None if cond is None else cond.repeat_interleave(n, 0)
         greedy = torch.zeros(b, n, dtype=torch.bool, device=device)
         greedy[:, 0] = True
         greedy = greedy.reshape(-1)
@@ -207,7 +263,7 @@ class TrajectoryObjective(Objective):
         logprob = torch.zeros(b * n, device=device)
         done = torch.zeros(b * n, dtype=torch.bool, device=device)
         for _ in range(self.max_tokens - 1):
-            logits = self._logits(keys, tokens)[:, -1].float()
+            logits = self._logits(keys, tokens, conds)[:, -1].float()
             logits[:, [self.bos, self.pad]] = float("-inf")  # never emitted
             logp = logits.log_softmax(-1)
             sampled = torch.multinomial((logits / temperature).softmax(-1), 1)[:, 0]
@@ -224,11 +280,11 @@ class TrajectoryObjective(Objective):
 
     @torch.no_grad()
     def generate_most_likely(
-        self, latent: Tensor, num_samples: int
+        self, latent: Tensor, num_samples: int, cond: Tensor | None = None
     ) -> tuple[Tensor, dict]:
         """(b, P, 3) poses of the most likely of the greedy decode and `num_samples - 1` samples, plus stats
         (greedy / best log-probability, how many candidates were valid, lateral spread of their end points)."""
-        ids, logprob = self.sample_from_key(self._key(latent), num_samples)
+        ids, logprob = self.sample_from_key(self._key(latent), num_samples, cond=cond)
         b, n = logprob.shape
         n_values = self.fast.num_poses * len(self.fast.gammas)
         vocab = {i: t for t, i in self.fast._fitted()[0].get_vocab().items()}  # noqa: SLF001
@@ -272,12 +328,13 @@ class TrajectoryObjective(Objective):
         assert latent is not None  # noqa: S101
         predictions: dict[ObjectivePredictionKey, Prediction] = {}
         if (key := ObjectivePredictionKey.PREDICTION_VALUE) in keys:
+            cond = self._cond(episode)
             if self.num_samples > 0:
                 poses, self.last_decode_stats = self.generate_most_likely(
-                    latent, self.num_samples
+                    latent, self.num_samples, cond
                 )
             else:
-                poses, _ = self.generate(latent)
+                poses, _ = self.generate(latent, cond)
             predictions[key] = Prediction(
                 value=TensorDict({"trajectory": poses}, batch_size=[poses.shape[0]]),
                 batch_size=[poses.shape[0]],

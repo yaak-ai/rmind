@@ -28,6 +28,7 @@ class Zero(ControlTransformer):
         # `latent` arrives as a raw config (the model is instantiated with _recursive_: false)
         self.hparams["latent"] = latent
         self.latent = instantiate(latent)
+        self.apply_lora()  # LoRA targets may live in the latent, which exists only now
 
     @override
     def training_step(self, batch: dict[str, Any], batch_idx: int) -> STEP_OUTPUT:
@@ -49,7 +50,7 @@ class Zero(ControlTransformer):
                 embedding=embedding,
                 latent=latent,
             )
-            for name, objective in self.objectives.items()
+            for name, objective in self.active_objectives().items()
         })
 
         losses = metrics.select(*((k, "loss") for k in metrics.keys()))  # noqa: SIM118
@@ -94,7 +95,7 @@ class Zero(ControlTransformer):
                 embedding=embedding,
                 latent=latent,
             )
-            for name, objective in self.objectives.items()
+            for name, objective in self.active_objectives().items()
         })
 
         losses = metrics.select(*((k, "loss") for k in metrics.keys()))  # noqa: SIM118

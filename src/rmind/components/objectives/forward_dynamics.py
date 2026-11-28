@@ -1,5 +1,5 @@
 from collections.abc import Set as AbstractSet
-from typing import Any, final, override
+from typing import Any, Literal, final, override
 
 import torch
 from einops import rearrange, repeat
@@ -158,6 +158,11 @@ class ForwardDynamicsObjective(Objective):
         aux_targets: Targets | None = None,
         aux_decoder: InstanceOf[Module] | None = None,
         aux_query: str | None = None,
+        motion_source: tuple[str, ...] | None = None,
+        motion_encoder: InstanceOf[Module] | None = None,
+        motion_poses: int = 1,
+        motion_scale: tuple[float, float, float] | None = None,
+        aux_context: Literal["fused", "latent"] = "fused",
     ) -> None:
         super().__init__()
         self.heads = heads
@@ -182,6 +187,18 @@ class ForwardDynamicsObjective(Objective):
         self.aux_targets: Targets | None = aux_targets
         self.aux_decoder: Module | None = aux_decoder
         self.aux_query: str | None = aux_query
+        # motion as the action (data without CAN actions, e.g. PhysicalAI-AV / NuRec): e_t = motion_encoder(the
+        # ego's realised trajectory over the next `motion_poses` steps, (b*t, K, 3)), read from the per-step
+        # dead-reckoned trajectory at `motion_source` ((b, t, P, 3): x right, y forward m, heading rad, from step t),
+        # optionally scaled per axis by `motion_scale` (e.g. for an MLP; not for FASTTrajectoryEmbedding, which
+        # tokenizes metres / radians). Replaces the action tokenizer's code when set.
+        self.motion_source: tuple[str, ...] | None = motion_source
+        self.motion_encoder: Module | None = motion_encoder
+        self.motion_poses = motion_poses
+        self.motion_scale: tuple[float, float, float] | None = motion_scale
+        # what the aux (speed) decoder reads: "fused" = the same [L_t ; e_t] context as the frame decoder, "latent" =
+        # L_t only (with motion as the action, e_t already contains the next-step speed)
+        self.aux_context: Literal["fused", "latent"] = aux_context
 
     @override
     def train(self, mode: bool = True) -> "ForwardDynamicsObjective":
@@ -189,6 +206,16 @@ class ForwardDynamicsObjective(Objective):
         if self.action_tokenizer is not None:
             self.action_tokenizer.eval()  # keep the frozen tokenizer's VQ EMA fixed
         return self
+
+    def _motion_token(self, episode: Episode) -> Tensor:
+        """(b, t, 1, d): embedding of the ego motion from step t over the next `motion_poses` steps."""
+        assert self.motion_encoder is not None
+        assert self.motion_source is not None
+        traj = episode.get(self.motion_source)[:, :, : self.motion_poses].float()  # (b, t, K, 3)
+        b, t = traj.shape[:2]
+        if self.motion_scale is not None:
+            traj = traj * traj.new_tensor(self.motion_scale)
+        return self.motion_encoder(traj.flatten(0, 1)).reshape(b, t, 1, -1)
 
     def _action_token(self, episode: Episode) -> Tensor:
         """(b, t, 1, d): projected quantized embedding of the action taken at each step."""
@@ -212,8 +239,11 @@ class ForwardDynamicsObjective(Objective):
             query = episode.embeddings.get((Modality.UTILITY, "fwd"))
             context = latent
             action = None
-            if self.action_tokenizer is not None:
+            if self.motion_encoder is not None:
+                action = self._motion_token(episode).to(latent.dtype)
+            elif self.action_tokenizer is not None:
                 action = self._action_token(episode).to(latent.dtype)
+            if action is not None:
                 if self.action_fusion is not None:
                     tiled = action.expand(*latent.shape[:-1], action.shape[-1])
                     context = self.action_fusion(torch.cat([latent, tiled], dim=-1))
@@ -223,10 +253,11 @@ class ForwardDynamicsObjective(Objective):
             if self.aux_decoder is not None:
                 assert self.aux_query is not None
                 aux_q = episode.embeddings.get((Modality.UTILITY, self.aux_query))
+                aux_kv = context if self.aux_context == "fused" else latent
                 aux_feature = self.aux_decoder({
                     "query": aux_q,
-                    "key": context,
-                    "value": context,
+                    "key": aux_kv,
+                    "value": aux_kv,
                 })[..., 0, :]  # (b, t, d)
         else:
             pred = latent

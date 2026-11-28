@@ -1,0 +1,53 @@
+# @package _global_
+# W1 fine-tune on NuRec curated_train (stage 2): start from W1 ve8k6fgo:v9's weights (new run, fresh
+# optimizer and schedule). Trains LoRA adapters on the encoder stack (route->patch latent decoder + world
+# encoder) plus the TRAJECTORY head and FWD's frame (Gram) and speed decoders; everything else frozen
+# (and in eval mode). Only TRAJECTORY + FWD run: POLICY / INV would train the encoder (through the LoRA
+# adapters) on NuRec's all-zero pedals and steering. Data: /nasa/drives/pai_data/nurec-clips-cam90 (rmind.scripts.nurec_convert), map-matched OSM
+# waypoints, trajectory-length balanced train; val = val441.
+defaults:
+  - /experiment/yaak/rmind_zero/W1
+  - override /datamodule: yaak/nurec_balanced
+  - _self_
+
+# NuRec has no CAN: steering is 0, so no bicycle-model heading cleanup of the TRAJECTORY target
+trajectory_target_steering: null
+# keep the real PAI camera AND NVIDIA's NuRec renders (false = real camera only)
+nurec_include_rendered: true
+# drop frames whose waypoint window needs > 30 m of straight extrapolation past the route + continuation
+pai_max_extrapolated_m: 30.0
+
+model:
+  init_weights:
+    artifact: yaak/rmind/model-ve8k6fgo:v9
+  lora:
+    targets:
+      - latent.latent.decoder
+      - latent.world
+    rank: 16
+    alpha: 32
+  trainable:
+    - objectives.trajectory
+    # FWD: frame decoder (Gram anchoring to the next frame's DINO patches) and speed(t+1) decoder + head.
+    # Its action pathway (action_projection / action_fusion, frozen tokenizer) stays frozen: NuRec has
+    # no actions (all 0), training it would teach FWD that actions never change anything.
+    - objectives.forward_dynamics.decoder
+    - objectives.forward_dynamics.aux_decoder
+    - objectives.forward_dynamics.aux_heads
+  train_objectives:
+    - trajectory
+    - forward_dynamics
+  optimizer:
+    lr: 1e-4
+  lr_scheduler:
+    interval: step
+    scheduler:
+      _target_: rmind.components.lr_schedulers.get_cosine_schedule_with_warmup
+      num_warmup_steps: 500
+      # 74,683 train windows / batch 256 = ~292 steps per epoch, x max_epochs (20)
+      num_training_steps: 5840
+
+trainer:
+  max_epochs: 20
+  # val441 (~18k windows) twice per epoch
+  val_check_interval: 0.5

@@ -6,6 +6,7 @@ from rmind.components.transformer import CrossAttentionDecoder
 
 DIM = 32
 FAST_TOLERANCE_M = 0.1  # FAST rounding at gamma 10 (x, y) / 100 (theta)
+FLOAT32_TOLERANCE = 1e-4
 BATCH = 2
 
 
@@ -146,3 +147,86 @@ def test_most_likely_is_at_least_as_likely_as_greedy() -> None:
     ):
         if ok:  # greedy is a candidate, so the chosen one is at least as likely
             assert best >= greedy
+
+
+def test_traceable_decoder_matches_the_tokenizer() -> None:
+    obj = _objective()
+    rng = np.random.default_rng(0)
+    poses = np.cumsum(rng.normal(0, 2, (16, 10, 3)), 1)
+    ids = obj.fast.encode(poses)
+    # malformed decodes too: truncated (zero-padded high frequencies) and too long (cut)
+    ids += [ids[0][:-2], ids[1] + ids[2]]
+    width = obj.max_tokens - 1
+    rows = torch.full((len(ids), width), obj.eos)
+    for r, seq in enumerate(ids):
+        rows[r, : min(len(seq), width)] = torch.tensor(seq[:width])
+    expected = obj.fast.decode([
+        row[: row.index(obj.eos)] if obj.eos in row else row for row in rows.tolist()
+    ])
+    assert np.abs(obj.fast_decoder(rows).numpy() - expected).max() < FLOAT32_TOLERANCE
+
+
+SPEED_BINS = 512
+
+
+class _Episode:
+    """Minimal stand-in: `get(speed_source)` returns (b, t, 1) speed bins."""
+
+    def __init__(self, bins: torch.Tensor) -> None:
+        self.bins = bins
+
+    def get(self, key: tuple[str, ...]) -> torch.Tensor:
+        assert key == ("input_tokens", "continuous", "speed")
+        return self.bins
+
+
+def _speed_objective() -> TrajectoryObjective:
+    return TrajectoryObjective(
+        decoder=_decoder(causal=True),
+        tokenizer_dir="assets/fast_trajectory_h10",
+        dim=DIM,
+        speed_embedding=torch.nn.Embedding(SPEED_BINS, DIM),
+    )
+
+
+def test_speed_conditioning_reads_the_last_timestep_and_starts_as_identity() -> None:
+    torch.manual_seed(0)
+    obj = _speed_objective().eval()
+    bins = torch.tensor([[[10], [20], [30]], [[400], [410], [420]]])  # (b=2, t=3, 1)
+    cond = obj._cond(_Episode(bins))  # noqa: SLF001
+    assert cond is not None
+    assert cond.shape == (2, DIM)
+    assert torch.count_nonzero(cond) == 0  # zero-initialized
+    key = torch.randn(2, 8, DIM)
+    tokens = torch.full((2, 4), obj.bos)
+    with torch.no_grad():
+        a = obj._logits(key, tokens)  # noqa: SLF001
+        b = obj._logits(key, tokens, cond)  # noqa: SLF001
+    assert torch.equal(a, b)  # an unconditioned checkpoint decodes identically
+    # the embedding row read is the last timestep's bin
+    with torch.no_grad():
+        obj.speed_embedding.weight[30] = 1.0  # ty:ignore[possibly-unbound-attribute]
+    assert torch.equal(obj._cond(_Episode(bins))[0], torch.ones(DIM))  # noqa: SLF001
+
+
+def test_speed_conditioning_learns_from_zero_and_changes_the_decode() -> None:
+    torch.manual_seed(0)
+    obj = _speed_objective().train()
+    key = torch.randn(2, 8, DIM)
+    tokens = torch.full((2, 4), obj.bos)
+    cond = obj.speed_embedding(torch.tensor([5, 300]))  # ty:ignore[call-non-callable]
+    obj._logits(key, tokens, cond).sum().backward()  # noqa: SLF001
+    grad = obj.speed_embedding.weight.grad  # ty:ignore[possibly-unbound-attribute]
+    assert grad is not None
+    assert grad[5].abs().sum() > 0  # gradient reaches the zero-initialized rows
+    assert grad[6].abs().sum() == 0  # only the rows used
+    obj.eval()
+    with torch.no_grad():
+        obj.speed_embedding.weight.normal_()  # ty:ignore[possibly-unbound-attribute]
+    latent = torch.randn(1, 6, 8, DIM)
+    slow = obj._cond(_Episode(torch.tensor([[[20]]])))  # noqa: SLF001
+    fast = obj._cond(_Episode(torch.tensor([[[400]]])))  # noqa: SLF001
+    with torch.no_grad():
+        ls = obj._logits(obj._key(latent), torch.full((1, 3), obj.bos), slow)  # noqa: SLF001
+        lf = obj._logits(obj._key(latent), torch.full((1, 3), obj.bos), fast)  # noqa: SLF001
+    assert not torch.allclose(ls, lf)

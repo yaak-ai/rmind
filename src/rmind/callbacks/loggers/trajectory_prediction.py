@@ -140,14 +140,14 @@ class WandbTrajectoryPredictionLogger(SafeCallback):
             plt.close(fig)
 
     def _decode(
-        self, pl_module: pl.LightningModule, key: Any, rows: list[int], batch_size: int
+        self, pl_module: pl.LightningModule, key: Any, rows: list[int], batch_size: int, cond: Any = None
     ) -> Any:
         """Greedy-decode only `rows` (eval mode, no grad) and place them in a batch-sized tensor."""
         objective = pl_module.objectives[self._objective]  # ty:ignore[not-subscriptable]
         was_training = objective.training
         objective.eval()
         try:
-            poses, _ = objective.generate_from_key(key[rows])
+            poses, _ = objective.generate_from_key(key[rows], None if cond is None else cond[rows])
         finally:
             objective.train(was_training)
         out = poses.new_zeros((batch_size, *poses.shape[1:]))
@@ -186,8 +186,12 @@ class WandbTrajectoryPredictionLogger(SafeCallback):
         except (KeyError, TypeError):
             if self._key_path is None:
                 return
+            try:  # the speed conditioning the objective decoded with, next to its key
+                cond = key_get(outputs, (*self._key_path[:-1], MappingKey("cond")))
+            except (KeyError, TypeError):
+                cond = None
             predicted = self._decode(
-                pl_module, key_get(outputs, self._key_path), rows, len(sample_ids)
+                pl_module, key_get(outputs, self._key_path), rows, len(sample_ids), cond
             )
         t = last_encoded_time_index(pl_module)
         images = key_get(batch, self._image_path)

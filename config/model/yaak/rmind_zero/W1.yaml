@@ -57,12 +57,14 @@ episode_builder:
 
       # TRAJECTORY target: dead-reckoned (x, y, theta) for the next ${trajectory_horizon} steps from
       # every timestep, built on the full clip BEFORE ChunkFields narrows it to episode_length
-      # (bicycle-model heading cleanup + trapezoid integration, as for the FAST tokenizer)
+      # (bicycle-model heading cleanup + trapezoid integration, as for the FAST tokenizer).
+      # trajectory_target_steering=null turns the cleanup off: data without CAN steering (NuRec /
+      # PAI: steering is 0, the cleanup would flatten low-speed turns; their pose heading is clean)
       - _target_: rmind.components.nn.TrajectoryTarget
         speed: [continuous, speed]
         heading: [context, heading]
         time_stamp: [context, time_stamp]
-        steering: [continuous, steering_angle]
+        steering: ${oc.select:trajectory_target_steering,[continuous, steering_angle]}
         out: [context, trajectory_target]
         episode_length: ${episode_length}
         num_poses: ${trajectory_horizon}
@@ -651,6 +653,12 @@ objectives:
       dim: ${encoder_embedding_dim}
       latent_index: -1
       max_tokens: 32
+      # current speed (bin of the shared speed tokenizer at T-1) added to BOS; zero-initialized
+      speed_embedding:
+        _target_: rmind.components.nn.Embedding
+        num_embeddings: ${speed_bins}
+        embedding_dim: ${encoder_embedding_dim}
+      speed_source: [input_tokens, continuous, speed]
       loss:
         _target_: rmind.components.loss.FocalLoss
         gamma: 2.0

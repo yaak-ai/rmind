@@ -25,7 +25,8 @@ class SelectiveAdamW(AdamW):
 
         weight_decay_param_blacklist = set()
         submodules = dict(module.named_modules())
-        params = dict(module.named_parameters())
+        # frozen parameters (requires_grad=False, e.g. ControlTransformer `trainable`) get no optimizer state
+        params = {k: p for k, p in module.named_parameters() if p.requires_grad}
         for param_name in params:
             submodule_name, param_type = param_name.rsplit(sep=".", maxsplit=1)
             match param_type:
@@ -36,6 +37,10 @@ class SelectiveAdamW(AdamW):
                         weight_decay_param_blacklist.add(param_name)
 
                 case "bias" | "in_proj_bias":
+                    weight_decay_param_blacklist.add(param_name)
+
+                # LoRA adapters (rmind.components.lora): low-rank deltas, no decay
+                case "lora_A" | "lora_B":
                     weight_decay_param_blacklist.add(param_name)
 
                 # https://github.com/pytorch/pytorch/blob/v2.7.0/torch/nn/modules/activation.py#L1091

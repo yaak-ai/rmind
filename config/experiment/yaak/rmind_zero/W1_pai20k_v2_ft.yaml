@@ -1,0 +1,28 @@
+# @package _global_
+# PAI 20k fine-tune from W1 v9, rerun of W1_pai20k_ft (dulcet-fog-962) with
+#  * split v2: 19,200 train / 1,000 val clips, every country at the same share in train and val
+#    (the old val was 198 clips of Sweden + Slovenia only; rmind.scripts.pai_split --by-clip --val-clips 1000)
+#  * a 5x lower lr (2e-5): dulcet-fog-962 at 1e-4 was best at its first val (~0.5 epoch), then memorised clips
+#  * 3 epochs, val 4x per epoch (pick the checkpoint on val, not the last)
+#  * Yaak train mixed in 50/50 by batch (datamodule yaak/pai20k_v2_yaak_mix) so the fine-tune keeps W1's Yaak skills
+#    (dulcet-fog-962 read Yaak speed at 0.73x after one PAI-only epoch). Yaak targets here are dead-reckoned without
+#    the steering heading cleanup too (trajectory_target_steering=null, inherited: PAI has no steering).
+# Same model, objectives, FWD conditioning and full fine-tune as W1_pai20k_ft; frames are pai_convert's 90 deg ones.
+#   just train experiment=yaak/rmind_zero/W1_pai20k_v2_ft trajectory_balance_alpha=0.5
+defaults:
+  - /experiment/yaak/rmind_zero/W1_pai20k_ft
+  - override /datamodule: yaak/pai20k_v2_yaak_mix
+  - _self_
+
+model:
+  optimizer:
+    lr: 2e-5
+  lr_scheduler:
+    scheduler:
+      num_warmup_steps: 500
+      # 6,866 steps per epoch (3,433 PAI batches + 3,433 Yaak batches) x 3 epochs
+      num_training_steps: 20598
+
+trainer:
+  max_epochs: 3
+  val_check_interval: 0.25

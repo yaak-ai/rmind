@@ -1,0 +1,52 @@
+---
+# PhysicalAI-AV 20k (split v2: 19,200 train / 1,000 val clips, country-matched) MIXED with Yaak train, 50/50 by batch:
+# each batch is whole from one source, the sources alternating (rmind.io.InterleavedDataLoader). Both draw windows in
+# proportion to their own meta/weight (trajectory-length balancing). One epoch = one full PAI pass (3,433 batches) +
+# as many Yaak batches = 6,866 steps. Val = the PAI v2 val (Yaak val: evaluate offline).
+defaults:
+  - /dataset/yaak/pai20k_v2_train@train.loaders.pai.dataset
+  - /dataset/yaak/train@train.loaders.yaak.dataset
+  - /dataset/yaak/pai20k_v2_val@val.dataset
+  - _self_
+
+_target_: rmind.datamodules.GenericDataModule
+train:
+  _target_: rmind.io.interleaved_loader.InterleavedDataLoader
+  ratios:
+    pai: 1.0
+    yaak: 1.0
+  epoch_source: pai
+  loaders:
+    pai:
+      _target_: rmind.io.weighted_loader.WeightedDataNodeDataLoader
+      weight_key: meta/weight
+      batch_size: 256
+      drop_last: true
+      collate_fn:
+        _target_: rbyte.types.Batch.to_dict
+        _partial_: true
+      pin_memory: true
+      num_workers: 6
+      method: thread
+    yaak:
+      _target_: rmind.io.weighted_loader.WeightedDataNodeDataLoader
+      weight_key: meta/weight
+      batch_size: 256
+      drop_last: true
+      collate_fn:
+        _target_: rbyte.types.Batch.to_dict
+        _partial_: true
+      pin_memory: true
+      num_workers: 6
+      method: thread
+
+val:
+  _target_: rbyte.dataloader.TorchDataNodeDataLoader
+  batch_size: 128
+  shuffle: true
+  collate_fn:
+    _target_: rbyte.types.Batch.to_dict
+    _partial_: true
+  pin_memory: true
+  num_workers: 2
+  method: thread
