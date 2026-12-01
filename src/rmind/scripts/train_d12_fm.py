@@ -16,6 +16,7 @@ from hydra import compose, initialize_config_dir
 from hydra.utils import instantiate
 from omegaconf import OmegaConf
 
+from rmind.data.d12_frames import FRAME_FORMATS
 from rmind.models.patch_policy_continuous import PatchPolicyContinuous
 from rmind.scripts.d12_fm_config import configure_cameras, dataset_overrides
 from rmind.scripts.train import _train
@@ -25,6 +26,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-dir", type=Path, required=True)
     parser.add_argument("--smoke", action="store_true")
+    parser.add_argument(
+        "--print-config",
+        action="store_true",
+        help="write the resolved config to stdout and exit without training",
+    )
     parser.add_argument("--resume", type=Path)
     parser.add_argument("--camera-count", type=int, choices=(1, 3), default=3)
     parser.add_argument("--camera-layout", choices=("forward", "backward", "fork"))
@@ -32,6 +38,12 @@ def main() -> None:
         "--sampling", choices=("uniform", "balanced"), default="uniform"
     )
     parser.add_argument("--steering-weight", type=float, default=1.0)
+    parser.add_argument(
+        "--frames",
+        choices=tuple(FRAME_FORMATS),
+        default="jpeg",
+        help="legacy 256x144 JPEGs or truck-chain 256x144_kit PNGs",
+    )
     arguments = parser.parse_args()
     directory = arguments.run_dir.resolve()
     source = Path(__file__).resolve().parents[3]
@@ -52,6 +64,7 @@ def main() -> None:
                 f"action_mean={list(statistics.action_mean)}",
                 f"action_std={list(statistics.action_std)}",
                 *dataset_overrides(layout),
+                f"d12_frames={arguments.frames}",
             ],
         )
     configure_cameras(config, layout)
@@ -75,7 +88,9 @@ def main() -> None:
     config.wandb.tags += [
         f"sampling:{arguments.sampling}",
         f"steering_weight:{arguments.steering_weight}",
+        f"frames:{arguments.frames}",
     ]
+    config.wandb.notes += f" Frames: d12_frames={arguments.frames}."
     OmegaConf.update(config, "trainer.default_root_dir", str(directory), force_add=True)
     OmegaConf.update(config, "trainer.logger.save_dir", str(directory), force_add=True)
     OmegaConf.update(
@@ -87,6 +102,9 @@ def main() -> None:
     config.paths.rbyte.cache = str(directory / "rbyte_cache")
     if arguments.resume:
         config.ckpt_path = str(arguments.resume.resolve())
+    if arguments.print_config:
+        sys.stdout.write(OmegaConf.to_yaml(config, resolve=True))
+        return
     if arguments.smoke:
         config.datamodule.train.dataset.samples.inputs.job_dir = [
             str(Path(config.paths.d12) / "2026-10-02--15-01-01"),

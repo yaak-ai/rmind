@@ -1,0 +1,13 @@
+# @package _global_
+# D12 frames made with the truck's own policy preprocessing (coppernic cu-infer
+# `nvmm_preprocess.cu`, production PTX flags, bit-identical on Orin and x86):
+# BT.709 limited UYVY -> RGB, bilinear to 576x324, bilinear to 256x144, unit RGB
+# stored losslessly as u8 = 255 * x. Data sheet:
+# /nasa/data/d12/yaak/README_frames_256x144_kit.md
+d12_frames:
+  name: kit_png
+  dir: 256x144_kit
+  ext: png
+  decoder:
+    _target_: rmind.data.d12_frames.decode_png_rgb
+    _partial_: true

@@ -22,6 +22,7 @@ defaults:
   - /trainer/callbacks: palletjack_patch_policy
   - /paths: palletjack/default
   - /wandb: palletjack/default
+  - /d12_frames: jpeg # or kit_png: truck-chain PNGs
   - _self_
 
 episode_length: 6

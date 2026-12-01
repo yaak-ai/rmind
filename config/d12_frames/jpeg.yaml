@@ -1,0 +1,14 @@
+# @package _global_
+# Legacy D12 training frames: ffmpeg scale_cuda to 256x144, JPEG q16
+# (`scripts/extract_d12_frames.sh`). Differs from what the truck's cu-infer chain
+# feeds the policy by ~9.9/255 MAE; kept so older runs stay reproducible.
+d12_frames:
+  name: jpeg
+  dir: 256x144
+  ext: jpg
+  decoder:
+    _target_: simplejpeg.decode_jpeg
+    _partial_: true
+    colorspace: rgb
+    fastdct: true
+    fastupsample: true
