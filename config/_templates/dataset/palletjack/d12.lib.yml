@@ -51,16 +51,18 @@
 #! one frame stream per camera per job (`frame_idx` is the 0-based encoded frame).
 #! Which frames - the legacy `256x144` JPEGs or the truck-chain `256x144_kit`
 #! PNGs - is the `d12_frames` config group (config/d12_frames/), resolved by Hydra
-#! at compose time, so switching needs no regeneration.
+#! at compose time, so switching needs no regeneration. `frame_source` asserts the
+#! frame dir's lens contract against `d12_frames.lens` (skipped when it is null).
 #@ def streams(jobs, camera_names):
 #@   return {
 #@     camera: {
 #@       "index": camera + "/frame_idx",
 #@       "sources": {
 #@         j: {
-#@           "_target_": "rbyte.streams.path.PathSource",
+#@           "_target_": "rmind.data.d12_frames.frame_source",
 #@           "path": "${paths.d12}/" + j + "/" + camera + "/frames/${d12_frames.dir}/{:06d}.${d12_frames.ext}",
 #@           "decoder": "${d12_frames.decoder}",
+#@           "lens": "${d12_frames.lens}",
 #@         }
 #@         for j in jobs
 #@       },

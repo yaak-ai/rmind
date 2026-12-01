@@ -12,3 +12,5 @@ d12_frames:
     colorspace: rgb
     fastdct: true
     fastupsample: true
+  # no lens contract: these frames are not what any serving chain feeds the model
+  lens: null

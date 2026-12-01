@@ -11,3 +11,11 @@ d12_frames:
   decoder:
     _target_: rmind.data.d12_frames.decode_png_rgb
     _partial_: true
+  # lens/v1 contract of these frames (yaak-ai/lens frozen templates): d12_v1 for
+  # the 1920x1080 videos, d12_v1_720p for the 1280x720 ones (the 2026-08-25 jobs).
+  # The input size is part of a contract, hence two. The dataloader asserts each
+  # frame dir against these, and the checkpoint / export manifest records them.
+  lens:
+    contract_sha256:
+      d12_v1: 0cd61930563ba74d068faad6a7c2bb48f02f77b41ec3580afe2d8fb8bd841a06
+      d12_v1_720p: 11add57dc84b9f78be1162be756de9e21ce6c30cf9e6a0129f4ade2d208161e1

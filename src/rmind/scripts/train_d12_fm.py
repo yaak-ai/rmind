@@ -100,6 +100,11 @@ def main() -> None:
         force_add=True,
     )
     config.paths.rbyte.cache = str(directory / "rbyte_cache")
+    # every checkpoint records the frames' lens contract (null for the JPEGs)
+    config.trainer.callbacks.append({
+        "_target_": "rmind.data.d12_frames.LensContractCallback",
+        "lens": "${d12_frames.lens}",
+    })
     if arguments.resume:
         config.ckpt_path = str(arguments.resume.resolve())
     if arguments.print_config:

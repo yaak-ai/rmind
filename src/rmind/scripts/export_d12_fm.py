@@ -10,16 +10,43 @@ from typing import cast
 import numpy as np
 import onnx
 import onnxruntime as ort
-import simplejpeg
 import torch
 from hydra.utils import instantiate
-from omegaconf import OmegaConf
+from omegaconf import DictConfig, ListConfig, OmegaConf
 
+from rmind.data.d12_frames import LensContractError, contracts, read_frame
 from rmind.models.d12_flow_decoder import OUTPUT_NAMES, D12FlowDecoderStep
 from rmind.models.patch_policy_continuous import PatchPolicyContinuous
 from rmind.models.patch_policy_decoder import PatchPolicyDecoderStep
 
 PARITY_MAX_ABS = 1e-4
+FRAME_CONFIGS = Path(__file__).resolve().parents[3] / "config" / "d12_frames"
+
+
+def lens_record(checkpoint: Path, config: DictConfig | ListConfig) -> dict | None:
+    """The training frames' lens contract(s) for the manifest.
+
+    From the checkpoint (`LensContractCallback`) when it has one, else from the run
+    config's `d12_frames.lens`, else from this repo's `d12_frames` config of the
+    run's frame source (runs from before the contract was recorded).
+
+    Raises:
+        LensContractError: If checkpoint and run config disagree.
+    """
+    saved = torch.load(checkpoint, map_location="cpu", weights_only=False, mmap=True)
+    configured = OmegaConf.select(config, "d12_frames.lens")
+    origin = "run_config"
+    if configured is None:
+        name = OmegaConf.select(config, "d12_frames.name", default="jpeg")
+        configured = OmegaConf.load(FRAME_CONFIGS / f"{name}.yaml").d12_frames.lens
+        origin = f"config/d12_frames/{name}.yaml"
+    if "lens" in saved:
+        if configured is not None and contracts(saved["lens"]) != contracts(configured):
+            message = "checkpoint and run config record different lens contracts"
+            raise LensContractError(message)
+        configured, origin = saved["lens"], "checkpoint"
+    found = contracts(configured)
+    return {"contract_sha256": found, "source": origin} if found else None
 
 
 def main() -> None:
@@ -50,12 +77,11 @@ def main() -> None:
     samples = windower(frames=positioner(row_table=rows))
     sample = samples.row(min(50, len(samples) - 1), named=True)
     batch_data = {}
+    frames = OmegaConf.select(config, "d12_frames.name", default="jpeg")
+    lens = lens_record(arguments.checkpoint, config)
     for camera in policy.cameras:
         images = [
-            simplejpeg.decode_jpeg(
-                (job / camera / "frames/256x144" / f"{index:06d}.jpg").read_bytes(),
-                colorspace="rgb",
-            )
+            read_frame(job, camera, index, frames)
             for index in sample[f"{camera}/frame_idx"]
         ]
         batch_data[camera] = (
@@ -166,7 +192,11 @@ def main() -> None:
             "layout": "BTCHW",
             "normalization": "unit_rgb",
             "crop": None,
+            "frames": frames,
         },
+        # lens/v1 contract(s) of the training frames; serving asserts its plan's
+        # contract_sha256 is one of these (null: trained on non-lens frames)
+        "lens": lens,
         "observations": {
             "history": 6,
             "hz": 5,
