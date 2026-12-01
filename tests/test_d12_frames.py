@@ -9,6 +9,8 @@ from omegaconf import OmegaConf
 from PIL import Image
 
 from rmind.data.d12_frames import (
+    KNOWN_CACHES,
+    TEMPLATE_INPUT_SIZE,
     LensContractCallback,
     LensContractError,
     assert_frames_contract,
@@ -16,7 +18,10 @@ from rmind.data.d12_frames import (
     decode_png_rgb,
     frame_path,
     frame_source,
+    known_caches,
+    video_size,
 )
+from rmind.scripts.export_d12_fm import serving_record
 
 CONFIG = Path(__file__).resolve().parents[1] / "config"
 OVERRIDES = [
@@ -150,3 +155,86 @@ def test_checkpoint_records_lens_contract() -> None:
     callback.on_load_checkpoint(None, None, {})  # ty:ignore[invalid-argument-type]
     with pytest.raises(LensContractError, match="differs"):
         LensContractCallback(lens=None).on_load_checkpoint(None, None, checkpoint)  # ty:ignore[invalid-argument-type]
+
+
+def _job(
+    tmp_path: Path, name: str, size: tuple[int, int] | None, spec: dict | None
+) -> Path:
+    camera = tmp_path / name / "cam_fork"
+    directory = camera / "frames" / ("256x144_kit" if spec is None else "x")
+    directory.mkdir(parents=True)
+    if size is not None:
+        (camera / "frame_info_cam_fork.txt").write_text(
+            f"{size[0]},{size[1]},h264\n1\n"
+        )
+    if spec is not None:
+        (directory / "SPEC.json").write_text(json.dumps(spec))
+    return directory
+
+
+def test_each_job_must_match_its_contracts_input_size(tmp_path: Path) -> None:
+    full = _job(tmp_path, "full", (1920, 1080), None)
+    small = _job(tmp_path, "small", (1280, 720), None)
+    odd = _job(tmp_path, "odd", (640, 480), None)
+    source = frame_source(
+        path=str(full / "{:06d}.png"), decoder=decode_png_rgb, lens=KIT_LENS
+    )
+    assert source is not None
+    assert (
+        assert_frames_contract(small, KIT_LENS, video_size(small.parent.parent))
+        == "256x144_kit:d12_v1_720p"
+    )
+    with pytest.raises(LensContractError, match="takes that size"):
+        frame_source(
+            path=str(odd / "{:06d}.png"), decoder=decode_png_rgb, lens=KIT_LENS
+        )
+    only_1080 = {"contract_sha256": {"d12_v1": D12_V1}}
+    with pytest.raises(LensContractError, match="takes that size"):
+        assert_frames_contract(small, only_1080, (1280, 720))
+    # a lens cache: its SPEC.json input size must be the job's video size
+    spec = {"contract_sha256": D12_V1, "spec": {"input": {"size": [1920, 1080]}}}
+    wrong = _job(tmp_path, "wrong", (1280, 720), spec)
+    with pytest.raises(LensContractError, match="takes"):
+        frame_source(
+            path=str(wrong / "{:06d}.png"), decoder=decode_png_rgb, lens=KIT_LENS
+        )
+    right = _job(tmp_path, "right", (1920, 1080), spec)
+    assert assert_frames_contract(right, KIT_LENS, (1920, 1080)) == D12_V1
+
+
+def test_digests_and_tables_match_the_pinned_lens() -> None:
+    """Cross-repo check: every literal here comes from the pinned lens revision."""
+    lens = pytest.importorskip("lens")
+    import importlib.metadata  # ruff: ignore[import-outside-top-level]
+
+    with initialize_config_dir(config_dir=str(CONFIG), version_base=None):
+        kit = compose(config_name="train", overrides=[*OVERRIDES, "d12_frames=kit_png"])
+    for name, digest in contracts(kit.d12_frames.lens).items():
+        assert lens.contract_sha256(lens.legacy_spec(name)) == digest, name
+    for name, size in TEMPLATE_INPUT_SIZE.items():
+        assert tuple(lens.legacy_spec(name)["input"]["size"]) == size, name
+    assert known_caches() == {
+        k: frozenset(v["templates"]) for k, v in lens.cache.KNOWN_CACHES.items()
+    }
+    assert known_caches() == KNOWN_CACHES
+    assert kit.d12_frames.lens.serving_template in contracts(kit.d12_frames.lens)
+    direct = importlib.metadata.distribution("yaak-lens").read_text("direct_url.json")
+    commit = (json.loads(direct or "{}").get("vcs_info") or {}).get("commit_id")
+    if commit is None:
+        pytest.skip("lens not installed from git; cannot compare the pinned revision")
+    assert commit == kit.d12_frames.lens.rev
+
+
+def test_export_writes_the_serving_sidecar() -> None:
+    lens = pytest.importorskip("lens")
+    config = OmegaConf.create({"d12_frames": {"name": "kit_png"}})
+    record = {"contract_sha256": dict(KIT_LENS["contract_sha256"]), "source": "x"}
+    serving = serving_record(record, config, {"checkpoint_sha256": "0" * 64})
+    assert serving is not None
+    assert serving["template"] == "d12_v1"
+    assert serving["sidecar"]["contract_sha256"] == D12_V1
+    assert serving["sidecar"]["semantics"] == lens.SEMANTICS_ID
+    assert serving_record(None, config, {}) is None
+    only_720 = {"contract_sha256": {"d12_v1_720p": D12_V1_720P}}
+    with pytest.raises(LensContractError, match="not one of the training"):
+        serving_record(only_720, config, {})

@@ -113,7 +113,9 @@ build-backend = "hatchling.build"
 ignore-words-list = "drivr,fpr"
 
 [tool.deptry.per_rule_ignores]
-DEP001 = ["rmind"]
+# lens (yaak-ai/lens, private): optional, imported only when installed (D12 lens
+# frame checks, export_d12_fm's serving sidecar); revision in config/d12_frames/kit_png.yaml
+DEP001 = ["rmind", "lens"]
 DEP002 = [
   "funcy",
   "makefun",
@@ -128,7 +130,7 @@ DEP002 = [
   "ymmv",
   "m2df",
 ]
-DEP003 = ["rmind"]
+DEP003 = ["rmind", "lens"]
 DEP004 = [
   "onnxruntime",
   "tensorrt",

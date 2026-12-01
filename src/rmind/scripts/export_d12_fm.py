@@ -49,6 +49,75 @@ def lens_record(checkpoint: Path, config: DictConfig | ListConfig) -> dict | Non
     return {"contract_sha256": found, "source": origin} if found else None
 
 
+def serving_record(
+    lens: dict | None, config: DictConfig | ListConfig, provenance: dict
+) -> dict | None:
+    """The serving chain for the manifest: `{template, sidecar}`.
+
+    `sidecar` is `lens.sidecar(spec)` of `d12_frames.lens.serving_template` (the run
+    config's, else this repo's config for the run's frame source): the frozen template
+    the truck's cameras feed (palleter: 1920x1080 UYVY -> d12_v1). cu-infer serves a
+    flow engine from it when the engine has no `<engine>.lens.json`, and refuses it
+    unless its contract is one of `lens.contract_sha256` (the training frames').
+
+    Raises:
+        LensContractError: If the serving template is not one the policy was trained
+            on, or the lens package (needed to write the sidecar) is missing.
+    """
+    if lens is None:
+        return None
+    template = OmegaConf.select(config, "d12_frames.lens.serving_template")
+    if template is None:
+        name = OmegaConf.select(config, "d12_frames.name", default="jpeg")
+        repo = OmegaConf.load(FRAME_CONFIGS / f"{name}.yaml").d12_frames.lens
+        template = None if repo is None else repo.get("serving_template")
+    if template is None:
+        return None
+    try:
+        import lens as lens_package  # ruff: ignore[import-outside-top-level]  # private yaak-ai/lens
+    except ImportError as error:
+        message = (
+            "writing the serving lens sidecar needs the lens package (yaak-ai/lens at "
+            "the revision in config/d12_frames/kit_png.yaml); pass --no-lens-sidecar to "
+            "export without it (serving then needs <engine>.lens.json or an allowlist row)"
+        )
+        raise LensContractError(message) from error
+    spec = lens_package.legacy_spec(str(template))
+    digest = lens_package.contract_sha256(spec)
+    if digest not in lens["contract_sha256"].values():
+        message = (
+            f"serving template {template} ({digest[:16]}) is not one of the training "
+            f"contracts {sorted(v[:16] for v in lens['contract_sha256'].values())}"
+        )
+        raise LensContractError(message)
+    return {
+        "template": str(template),
+        "sidecar": lens_package.sidecar(spec, provenance),
+    }
+
+
+def attach_serving(
+    lens: dict | None,
+    config: DictConfig | ListConfig,
+    output: Path,
+    checkpoint_sha256: str,
+) -> dict | None:
+    """Add `serving` to the manifest's lens record and write `model.onnx.lens.json`
+    (the same sidecar: copy it to `<engine>.lens.json` after trtexec, or let cu-infer
+    read it from the manifest)."""
+    serving = serving_record(
+        lens,
+        config,
+        {"exporter": "rmind export_d12_fm", "checkpoint_sha256": checkpoint_sha256},
+    )
+    if lens is None or serving is None:
+        return lens
+    (output / "model.onnx.lens.json").write_text(
+        json.dumps(serving["sidecar"], indent=2) + "\n"
+    )
+    return {**lens, "serving": serving}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", type=Path, required=True)
@@ -56,6 +125,11 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--seed", type=int, default=1337)
+    parser.add_argument(
+        "--no-lens-sidecar",
+        action="store_true",
+        help="do not write the serving lens sidecar (no lens package installed)",
+    )
     arguments = parser.parse_args()
     arguments.output.mkdir(parents=True, exist_ok=True)
     torch.set_float32_matmul_precision("highest")
@@ -179,6 +253,8 @@ def main() -> None:
             })
     with arguments.checkpoint.open("rb") as checkpoint_stream:
         checkpoint_sha256 = hashlib.file_digest(checkpoint_stream, "sha256").hexdigest()
+    if not arguments.no_lens_sidecar:
+        lens = attach_serving(lens, config, arguments.output, checkpoint_sha256)
     manifest = {
         "schema": "d12_flow_matching_v1",
         "action_head": "fm",
@@ -195,7 +271,9 @@ def main() -> None:
             "frames": frames,
         },
         # lens/v1 contract(s) of the training frames; serving asserts its plan's
-        # contract_sha256 is one of these (null: trained on non-lens frames)
+        # contract_sha256 is one of these (null: trained on non-lens frames).
+        # `serving.sidecar`: lens.sidecar() of the truck's chain, which cu-infer uses
+        # for the per-kit engine built from this ONNX.
         "lens": lens,
         "observations": {
             "history": 6,

@@ -80,10 +80,40 @@ def read_frame(
 SPEC_JSON: Final = "SPEC.json"
 # Frame caches made before lens wrote SPEC.json files, accepted by directory name.
 # lens verified `256x144_kit` byte-identical (pixels and PNG bytes) to d12_v1 /
-# d12_v1_720p on every D12 job (lens tools/check_kit_cache.py).
+# d12_v1_720p on every D12 job (lens tools/check_kit_cache.py). The source of truth
+# is `lens.cache.KNOWN_CACHES`; this copy (used when lens, a private package, is not
+# installed) is checked against it by tests/test_d12_frames.py when it is.
 KNOWN_CACHES: Final[dict[str, frozenset[str]]] = {
     "256x144_kit": frozenset({"d12_v1", "d12_v1_720p"})
 }
+# Input (video) size of each frozen template: a known cache spans several templates,
+# so a job's video size picks the one its frames were made with. Checked against
+# `lens.legacy_spec(name)["input"]["size"]` by the tests when lens is installed.
+TEMPLATE_INPUT_SIZE: Final[dict[str, tuple[int, int]]] = {
+    "d12_v1": (1920, 1080),
+    "d12_v1_720p": (1280, 720),
+}
+
+
+def known_caches() -> dict[str, frozenset[str]]:
+    """`lens.cache.KNOWN_CACHES` when lens is installed, else this module's copy."""
+    try:
+        from lens.cache import (  # ruff: ignore[import-outside-top-level]
+            KNOWN_CACHES as LENS_KNOWN,
+        )
+    except ImportError:
+        return dict(KNOWN_CACHES)
+    return {name: frozenset(entry["templates"]) for name, entry in LENS_KNOWN.items()}
+
+
+def video_size(camera_dir: Path) -> tuple[int, int] | None:
+    """(width, height) from the header of `frame_info_<camera>.txt`, if present."""
+    info = camera_dir / f"frame_info_{camera_dir.name}.txt"
+    if not info.is_file():
+        return None
+    with info.open() as handle:
+        width, height, *_ = handle.readline().strip().split(",")
+    return int(width), int(height)
 
 
 class LensContractError(RuntimeError):
@@ -107,15 +137,21 @@ def contracts(lens: Any) -> dict[str, str]:
     return {str(k): str(v).lower() for k, v in node.get("contract_sha256", {}).items()}
 
 
-def assert_frames_contract(frames_dir: Path, lens: Any) -> str:
+def assert_frames_contract(
+    frames_dir: Path, lens: Any, input_size: tuple[int, int] | None = None
+) -> str:
     """Check that a frame directory was made with a configured lens contract.
 
     A lens cache (`frames/<contract_sha256[:16]>/`) carries SPEC.json, whose
     `contract_sha256` must be one of `lens.contract_sha256`. A known pre-lens cache
     (`KNOWN_CACHES`) is accepted when one of its templates is configured.
 
+    `input_size` (the job's video `(width, height)`, from frame_info) must equal the
+    input size of the contract that matched: a 720p job read through a 1080p contract
+    (or the reverse) is refused, including inside a known cache that spans both.
+
     Returns:
-        The matched contract_sha256 (or the known cache's name).
+        The matched contract_sha256 (or `<known cache>:<template>`).
 
     Raises:
         LensContractError: If the frames were made with another contract.
@@ -126,20 +162,39 @@ def assert_frames_contract(frames_dir: Path, lens: Any) -> str:
         raise LensContractError(message)
     spec_json = frames_dir / SPEC_JSON
     if spec_json.is_file():
-        got = str(json.loads(spec_json.read_text()).get("contract_sha256", "")).lower()
+        record = json.loads(spec_json.read_text())
+        got = str(record.get("contract_sha256", "")).lower()
         if got not in expected.values():
             message = (
                 f"{frames_dir}: frames have lens contract {got[:16]}, the config "
                 f"expects {sorted(v[:16] for v in expected.values())}"
             )
             raise LensContractError(message)
+        size = (record.get("spec") or record.get("contract") or {}).get("input", {})
+        size = size.get("size")
+        if input_size is not None and size is not None and tuple(size) != input_size:
+            message = (
+                f"{frames_dir}: lens contract {got[:16]} takes {tuple(size)} video, "
+                f"the job's video is {input_size}"
+            )
+            raise LensContractError(message)
         return got
-    templates = KNOWN_CACHES.get(frames_dir.name)
+    templates = known_caches().get(frames_dir.name)
     if templates is not None and templates & expected.keys():
-        return frames_dir.name
+        matching = sorted(templates & expected.keys())
+        if input_size is not None:
+            matching = [t for t in matching if TEMPLATE_INPUT_SIZE.get(t) == input_size]
+            if not matching:
+                message = (
+                    f"{frames_dir}: the job's video is {input_size}, but none of the "
+                    f"configured templates {sorted(templates & expected.keys())} "
+                    "takes that size"
+                )
+                raise LensContractError(message)
+        return f"{frames_dir.name}:{matching[0]}" if input_size else frames_dir.name
     message = (
         f"{frames_dir}: no {SPEC_JSON} and not a known lens cache "
-        f"({sorted(KNOWN_CACHES)}); cannot check its lens contract"
+        f"({sorted(known_caches())}); cannot check its lens contract"
     )
     raise LensContractError(message)
 
@@ -147,9 +202,11 @@ def assert_frames_contract(frames_dir: Path, lens: Any) -> str:
 def frame_source(
     *, path: str, decoder: Callable[[bytes], npt.ArrayLike], lens: Any = None
 ) -> PathSource:
-    """rbyte PathSource over `{frames_dir}/{:06d}.<ext>`, after the lens check."""
+    """rbyte PathSource over `{frames_dir}/{:06d}.<ext>`, after the lens check
+    (`{job}/{camera}/frames/<dir>/`: the job's video size comes from frame_info)."""
     if lens is not None:
-        assert_frames_contract(Path(path).parent, lens)
+        frames_dir = Path(path).parent
+        assert_frames_contract(frames_dir, lens, video_size(frames_dir.parent.parent))
     return PathSource(path=Path(path), decoder=decoder)
 
 
