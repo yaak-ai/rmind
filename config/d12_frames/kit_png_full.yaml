@@ -1,0 +1,25 @@
+# @package _global_
+# D12 frames made with the truck chain's geometry (bilinear to 576x324, bilinear to
+# 256x144, unit RGB, as `kit_png`) but BT.709 FULL-range colour: the cameras deliver
+# full-range video, and `kit_png` expands it as limited range, which clips shadows
+# and highlights. Stored losslessly as u8 = 255 * x, beside `256x144_kit`.
+d12_frames:
+  name: kit_png_full
+  dir: 256x144_kit_full
+  ext: png
+  decoder:
+    _target_: rmind.data.d12_frames.decode_png_rgb
+    _partial_: true
+  # lens/v1 contract of these frames: template d12_v1_full for the 1920x1080 videos,
+  # d12_v1_720p_full for the 1280x720 ones. The digests are not pinned here yet
+  # (null): train_d12_fm fills them before training, from the lens package when it
+  # knows the template, else from the cache's own SPEC.json (its contract must hash
+  # to its contract_sha256 and name the template). The filled digests are what the
+  # dataloader asserts and what checkpoints and the export manifest record.
+  lens:
+    # yaak-ai/lens revision with these templates; null until it is merged
+    rev: null
+    serving_template: d12_v1_full
+    contract_sha256:
+      d12_v1_full: null
+      d12_v1_720p_full: null

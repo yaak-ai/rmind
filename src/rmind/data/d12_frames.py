@@ -5,11 +5,12 @@ camera's video, and live side by side under `{job}/{camera}/frames/`:
 
     256x144/{frame_idx:06d}.jpg       ffmpeg scale_cuda + JPEG q16 (legacy)
     256x144_kit/{frame_idx:06d}.png   coppernic cu-infer kernels, lossless
+    256x144_kit_full/{frame_idx:06d}.png   same geometry, BT.709 full-range colour
 
 The kit PNGs hold exactly what the truck feeds the engine: its preprocessing
 writes `u8 / 255` as FP32, which is what `ToDtype(scale=True)` makes of these
 bytes in the model's input transform. The training config picks one through the
-`d12_frames` config group (`d12_frames=jpeg` or `d12_frames=kit_png`).
+`d12_frames` config group (`d12_frames=jpeg`, `kit_png` or `kit_png_full`).
 
 Lens contract (yaak-ai/lens): the kit PNGs are the pre-normalisation image of the
 frozen lens templates `d12_v1` (1920x1080 videos) and `d12_v1_720p` (1280x720),
@@ -18,10 +19,16 @@ frame directory made with another contract (`frame_source`), and training writes
 the contract into every checkpoint (`LensContractCallback`), from where the export
 puts it into the manifest for serving to assert. The legacy JPEGs have no contract
 (`d12_frames.lens: null`) and are not checked.
+
+`kit_png_full` (templates `d12_v1_full` / `d12_v1_720p_full`: the same geometry
+with BT.709 full-range colour) leaves its digests null in the config until they are
+pinned; `resolve_lens` fills them before training, from the lens package or from the
+cache's own SPEC.json.
 """
 
+import hashlib
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any, Final, Literal
 
@@ -34,11 +41,12 @@ from omegaconf import DictConfig, OmegaConf
 from rbyte.streams.path import PathSource
 from torchvision.io import decode_png
 
-FrameFormat = Literal["jpeg", "kit_png"]
+FrameFormat = Literal["jpeg", "kit_png", "kit_png_full"]
 
 FRAME_FORMATS: Final[dict[str, tuple[str, str]]] = {
     "jpeg": ("256x144", "jpg"),
     "kit_png": ("256x144_kit", "png"),
+    "kit_png_full": ("256x144_kit_full", "png"),
 }
 
 
@@ -74,7 +82,9 @@ def read_frame(
     job: Path, camera: str, index: int, frames: FrameFormat
 ) -> npt.NDArray[np.uint8]:
     data = frame_path(job, camera, index, frames).read_bytes()
-    return decode_png_rgb(data) if frames == "kit_png" else decode_jpeg_rgb(data)
+    if FRAME_FORMATS[frames][1] == "png":
+        return decode_png_rgb(data)
+    return decode_jpeg_rgb(data)
 
 
 SPEC_JSON: Final = "SPEC.json"
@@ -92,6 +102,8 @@ KNOWN_CACHES: Final[dict[str, frozenset[str]]] = {
 TEMPLATE_INPUT_SIZE: Final[dict[str, tuple[int, int]]] = {
     "d12_v1": (1920, 1080),
     "d12_v1_720p": (1280, 720),
+    "d12_v1_full": (1920, 1080),
+    "d12_v1_720p_full": (1280, 720),
 }
 
 
@@ -132,9 +144,98 @@ def _plain(lens: Any) -> dict[str, Any] | None:
 
 
 def contracts(lens: Any) -> dict[str, str]:
-    """Template name -> contract_sha256 from a `d12_frames.lens` node."""
+    """Template name -> contract_sha256 from a `d12_frames.lens` node (templates
+    whose digest is still null, see `resolve_lens`, are left out)."""
     node = _plain(lens) or {}
-    return {str(k): str(v).lower() for k, v in node.get("contract_sha256", {}).items()}
+    table = node.get("contract_sha256") or {}
+    return {str(k): str(v).lower() for k, v in table.items() if v is not None}
+
+
+def unresolved(lens: Any) -> list[str]:
+    """Templates of a `d12_frames.lens` node whose contract_sha256 is still null."""
+    node = _plain(lens) or {}
+    return sorted(
+        str(k) for k, v in (node.get("contract_sha256") or {}).items() if v is None
+    )
+
+
+def _digest_from_lens(template: str) -> str | None:
+    """contract_sha256 of a frozen template from the installed lens, if it has it."""
+    try:
+        import lens as lens_package  # ruff: ignore[import-outside-top-level]  # private
+    except ImportError:
+        return None
+    try:
+        spec = lens_package.legacy_spec(template)
+    except lens_package.SpecError:
+        return None
+    return str(lens_package.contract_sha256(spec)).lower()
+
+
+def _digest_from_spec_json(record: dict[str, Any], origin: Path) -> str:
+    """The contract_sha256 a cache's SPEC.json claims, after checking that its
+    contract hashes to it (needs lens: its canonical JSON is the hash input).
+
+    Raises:
+        LensContractError: If lens is missing or the contract does not hash to
+            the claimed digest.
+    """
+    try:
+        from lens import canonical  # ruff: ignore[import-outside-top-level]  # private
+    except ImportError as error:
+        message = (
+            f"{origin}: checking a SPEC.json digest needs the lens package; install it "
+            "or pin d12_frames.lens.contract_sha256 in the config"
+        )
+        raise LensContractError(message) from error
+    claimed = str(record.get("contract_sha256", "")).lower()
+    if hashlib.sha256(canonical(record.get("contract"))).hexdigest() != claimed:
+        message = f"{origin}: contract does not hash to its contract_sha256"
+        raise LensContractError(message)
+    return claimed
+
+
+def resolve_lens(lens: Any, frames_dirs: Iterable[Path]) -> dict[str, Any] | None:
+    """Fill the null contract_sha256 entries of a `d12_frames.lens` node.
+
+    Per template, in order: the installed lens package (`legacy_spec(template)`),
+    else the first SPEC.json among `frames_dirs` whose spec names that template
+    (`spec.legacy`), takes that template's video size, and whose contract hashes to
+    its contract_sha256. Entries that are already set are never changed, and
+    templates nothing resolves stay null (`unresolved`); `frame_source` then still
+    refuses frames it cannot match to a digest.
+
+    Raises:
+        LensContractError: If a SPEC.json naming a missing template has the wrong
+            input size or a contract that does not hash to its digest.
+    """
+    node = _plain(lens)
+    if node is None or not unresolved(node):
+        return node
+    table = dict(node.get("contract_sha256") or {})
+    for template in unresolved(node):
+        table[template] = _digest_from_lens(template)
+    for frames_dir in frames_dirs:
+        missing = {t for t, v in table.items() if v is None}
+        if not missing:
+            break
+        spec_json = frames_dir / SPEC_JSON
+        if not spec_json.is_file():
+            continue
+        record = json.loads(spec_json.read_text())
+        spec = record.get("spec") or record.get("contract") or {}
+        template = spec.get("legacy")
+        if template not in missing:
+            continue
+        size = spec.get("input", {}).get("size")
+        if size is not None and tuple(size) != TEMPLATE_INPUT_SIZE.get(template):
+            message = (
+                f"{spec_json}: template {template} with input size {tuple(size)}, "
+                f"expected {TEMPLATE_INPUT_SIZE.get(template)}"
+            )
+            raise LensContractError(message)
+        table[template] = _digest_from_spec_json(record, spec_json)
+    return {**node, "contract_sha256": table}
 
 
 def assert_frames_contract(
@@ -158,7 +259,9 @@ def assert_frames_contract(
     """
     expected = contracts(lens)
     if not expected:
-        message = "d12_frames.lens has no contract_sha256 entries"
+        message = "d12_frames.lens has no contract_sha256 entries" + (
+            f" (unresolved: {unresolved(lens)})" if unresolved(lens) else ""
+        )
         raise LensContractError(message)
     spec_json = frames_dir / SPEC_JSON
     if spec_json.is_file():

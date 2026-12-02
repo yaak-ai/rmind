@@ -19,6 +19,8 @@ from rmind.data.d12_frames import (
     frame_path,
     frame_source,
     known_caches,
+    resolve_lens,
+    unresolved,
     video_size,
 )
 from rmind.scripts.export_d12_fm import serving_record
@@ -58,6 +60,11 @@ def test_frame_paths() -> None:
         (
             "kit_png",
             "/frames/256x144_kit/{:06d}.png",
+            "rmind.data.d12_frames.decode_png_rgb",
+        ),
+        (
+            "kit_png_full",
+            "/frames/256x144_kit_full/{:06d}.png",
             "rmind.data.d12_frames.decode_png_rgb",
         ),
     ],
@@ -212,6 +219,8 @@ def test_digests_and_tables_match_the_pinned_lens() -> None:
     for name, digest in contracts(kit.d12_frames.lens).items():
         assert lens.contract_sha256(lens.legacy_spec(name)) == digest, name
     for name, size in TEMPLATE_INPUT_SIZE.items():
+        if name.endswith("_full") and name not in lens.LEGACY_TEMPLATES:
+            continue  # full-range templates: not in the pinned lens revision yet
         assert tuple(lens.legacy_spec(name)["input"]["size"]) == size, name
     assert known_caches() == {
         k: frozenset(v["templates"]) for k, v in lens.cache.KNOWN_CACHES.items()
@@ -238,3 +247,56 @@ def test_export_writes_the_serving_sidecar() -> None:
     only_720 = {"contract_sha256": {"d12_v1_720p": D12_V1_720P}}
     with pytest.raises(LensContractError, match="not one of the training"):
         serving_record(only_720, config, {})
+
+
+def _full_record(template: str, size: list[int]) -> dict:
+    """A SPEC.json of a lens cache made with a (stand-in) full-range template."""
+    lens = pytest.importorskip("lens")
+    contract = {
+        "legacy": template,
+        "input": {"size": size, "range": "full", "matrix": "bt709"},
+    }
+    digest = lens.contract_sha256(contract)
+    return {"contract_sha256": digest, "contract": contract, "spec": contract}
+
+
+def test_kit_png_full_config_leaves_digests_to_resolve() -> None:
+    with initialize_config_dir(config_dir=str(CONFIG), version_base=None):
+        full = compose(
+            config_name="train", overrides=[*OVERRIDES, "d12_frames=kit_png_full"]
+        )
+    lens = full.d12_frames.lens
+    assert unresolved(lens) == ["d12_v1_720p_full", "d12_v1_full"]
+    assert contracts(lens) == {}
+    assert lens.serving_template == "d12_v1_full"
+    for template in unresolved(lens):
+        assert template in TEMPLATE_INPUT_SIZE
+    # nothing to fill: a pinned config comes back unchanged
+    assert resolve_lens(KIT_LENS, []) == KIT_LENS
+    assert resolve_lens(None, []) is None
+
+
+def test_resolve_lens_from_the_cache_spec_json(tmp_path: Path) -> None:
+    record = _full_record("d12_v1_full", [1920, 1080])
+    cache = _job(tmp_path, "job", (1920, 1080), record)
+    lens = {"contract_sha256": {"d12_v1_full": None, "d12_v1_720p_full": None}}
+    resolved = resolve_lens(lens, [tmp_path / "missing", cache])
+    assert resolved is not None
+    assert resolved["contract_sha256"]["d12_v1_full"] == record["contract_sha256"]
+    assert unresolved(resolved) == ["d12_v1_720p_full"]
+    # the filled contract is what the dataloader then asserts
+    assert (
+        assert_frames_contract(cache, resolved, (1920, 1080))
+        == (record["contract_sha256"])
+    )
+    # a SPEC.json whose contract does not hash to its digest is refused
+    forged = {**record, "contract_sha256": D12_V1}
+    with pytest.raises(LensContractError, match="does not hash"):
+        resolve_lens(lens, [_job(tmp_path, "forged", (1920, 1080), forged)])
+    # a template with another template's video size is refused
+    odd = _full_record("d12_v1_full", [1280, 720])
+    with pytest.raises(LensContractError, match="input size"):
+        resolve_lens(lens, [_job(tmp_path, "odd", (1280, 720), odd)])
+    # unresolved templates match nothing
+    with pytest.raises(LensContractError, match="unresolved"):
+        assert_frames_contract(cache, lens, (1920, 1080))

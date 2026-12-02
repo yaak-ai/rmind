@@ -16,10 +16,46 @@ from hydra import compose, initialize_config_dir
 from hydra.utils import instantiate
 from omegaconf import OmegaConf
 
-from rmind.data.d12_frames import FRAME_FORMATS
+from rmind.data.d12_frames import FRAME_FORMATS, resolve_lens, unresolved
 from rmind.models.patch_policy_continuous import PatchPolicyContinuous
 from rmind.scripts.d12_fm_config import configure_cameras, dataset_overrides
 from rmind.scripts.train import _train
+
+
+def _resolve_frames_contract(config: Any, *, print_only: bool) -> None:
+    """Fill null `d12_frames.lens` digests (kit_png_full until pinned) from lens or
+    the cache's SPEC.json, so the dataloader, checkpoints and export see concrete
+    contracts. Configs whose digests are all set are left untouched.
+
+    Raises:
+        ValueError: If a digest stays unresolved and this is not `--print-config`.
+    """
+    lens = OmegaConf.select(config, "d12_frames.lens")
+    if lens is None or not unresolved(lens):
+        return
+    jobs = [
+        Path(job)
+        for split in ("train", "val")
+        for job in config.datamodule[split].dataset.samples.inputs.job_dir
+    ]
+    resolved = resolve_lens(
+        lens,
+        (
+            camera / "frames" / str(config.d12_frames.dir)
+            for job in jobs
+            if job.is_dir()
+            for camera in sorted(job.iterdir())
+            if camera.is_dir()
+        ),
+    )
+    OmegaConf.update(config, "d12_frames.lens", resolved, merge=False)
+    if unresolved(resolved) and not print_only:
+        msg = (
+            f"d12_frames={config.d12_frames.name}: no lens contract for "
+            f"{unresolved(resolved)} (lens does not know the template and no SPEC.json "
+            "in the frame caches names it)"
+        )
+        raise ValueError(msg)
 
 
 def main() -> None:
@@ -42,7 +78,8 @@ def main() -> None:
         "--frames",
         choices=tuple(FRAME_FORMATS),
         default="jpeg",
-        help="legacy 256x144 JPEGs or truck-chain 256x144_kit PNGs",
+        help="legacy 256x144 JPEGs, truck-chain 256x144_kit PNGs, or the same "
+        "chain with full-range colour (256x144_kit_full)",
     )
     arguments = parser.parse_args()
     directory = arguments.run_dir.resolve()
@@ -85,6 +122,7 @@ def main() -> None:
         OmegaConf.update(
             config, "datamodule.train.balanced_fraction", 0.5, force_add=True
         )
+    _resolve_frames_contract(config, print_only=arguments.print_config)
     config.wandb.tags += [
         f"sampling:{arguments.sampling}",
         f"steering_weight:{arguments.steering_weight}",
