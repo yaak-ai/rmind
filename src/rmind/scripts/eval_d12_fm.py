@@ -20,13 +20,13 @@ mpl.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import polars as pl
-import simplejpeg
 import torch
 from hydra.utils import instantiate
 from omegaconf import DictConfig, OmegaConf
 from PIL import Image, ImageDraw
 from torch import Tensor
 
+from rmind.data.d12_frames import FRAME_FORMATS, FrameFormat, read_frame
 from rmind.models.d12_flow_decoder import D12FlowDecoderStep
 from rmind.models.patch_policy_continuous import PatchPolicyContinuous
 from rmind.models.patch_policy_decoder import PatchPolicyDecoderStep
@@ -155,21 +155,12 @@ def load_tokens(
     positions: Sequence[int],
     device: str | torch.device,
     image_intervention: Callable[[str, np.ndarray], np.ndarray] | None = None,
+    frames: FrameFormat = "jpeg",
 ) -> list[Tensor]:
     data: dict[str, Tensor] = {}
     for camera in policy.cameras:
         images = [
-            simplejpeg.decode_jpeg(
-                (
-                    job
-                    / camera
-                    / "frames/256x144"
-                    / f"{sample[camera + '/frame_idx'][position]:06d}.jpg"
-                ).read_bytes(),
-                colorspace="rgb",
-                fastdct=True,
-                fastupsample=True,
-            )
+            read_frame(job, camera, sample[camera + "/frame_idx"][position], frames)
             for position in positions
         ]
         images = np.stack(images)
@@ -205,8 +196,13 @@ def predict_job(
     device: str | torch.device,
     noise_mode: str = "fresh",
     max_windows: int | None = None,
+    frames: FrameFormat | None = None,
 ) -> dict[str, np.ndarray]:
     from mcap.reader import make_reader
+
+    # the run's own frame source unless overridden; runs before `d12_frames`
+    # existed trained on the legacy JPEGs
+    frames = frames or OmegaConf.select(config, "d12_frames.name", default="jpeg")
 
     stages = config.datamodule.val.dataset.samples.pipeline.functions
     builder, positioner, windower = (instantiate(stage.func) for stage in stages[:3])
@@ -260,7 +256,7 @@ def predict_job(
         reset = previous is None or indices[:-1] != previous[1:]
         if reset:
             token_window = load_tokens(
-                policy, job, sample, range(WINDOW_FRAMES), device
+                policy, job, sample, range(WINDOW_FRAMES), device, frames=frames
             )
             cache = tuple(
                 value.to(device)
@@ -269,7 +265,9 @@ def predict_job(
             frame_counter = 0
             fresh_tokens = token_window
         else:
-            fresh_tokens = load_tokens(policy, job, sample, [WINDOW_FRAMES - 1], device)
+            fresh_tokens = load_tokens(
+                policy, job, sample, [WINDOW_FRAMES - 1], device, frames=frames
+            )
             token_window = token_window[1:] + fresh_tokens
         for tokens in fresh_tokens:
             cosine, sine = (value.to(device) for value in decoder.rope(frame_counter))
@@ -828,6 +826,11 @@ def main() -> None:
         "--noise-mode", choices=("fresh", "fixed", "shift"), default="fresh"
     )
     parser.add_argument("--jobs", nargs="+", default=DEFAULT_JOBS)
+    parser.add_argument(
+        "--frames",
+        choices=tuple(FRAME_FORMATS),
+        help="frame source; defaults to the run config's d12_frames (else jpeg)",
+    )
     parser.add_argument("--max-windows", type=int)
     parser.add_argument("--rerun", action="store_true")
     parser.add_argument("--no-video", action="store_true")
@@ -924,6 +927,8 @@ def main() -> None:
         "fm_steps": policy.fm_inference_steps,
         "cameras": list(policy.cameras),
         "noise_mode": arguments.noise_mode,
+        "frames": arguments.frames
+        or OmegaConf.select(config, "d12_frames.name", default="jpeg"),
         "reused_features": str(arguments.reuse_features)
         if arguments.reuse_features
         else None,
@@ -966,6 +971,7 @@ def main() -> None:
                     "cuda:0",
                     noise_mode=arguments.noise_mode,
                     max_windows=arguments.max_windows,
+                    frames=arguments.frames,
                 )
         np.savez_compressed(
             destination / "predictions.npz", **arrays, allow_pickle=False

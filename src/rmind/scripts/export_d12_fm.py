@@ -10,16 +10,112 @@ from typing import cast
 import numpy as np
 import onnx
 import onnxruntime as ort
-import simplejpeg
 import torch
 from hydra.utils import instantiate
-from omegaconf import OmegaConf
+from omegaconf import DictConfig, ListConfig, OmegaConf
 
+from rmind.data.d12_frames import LensContractError, contracts, read_frame
 from rmind.models.d12_flow_decoder import OUTPUT_NAMES, D12FlowDecoderStep
 from rmind.models.patch_policy_continuous import PatchPolicyContinuous
 from rmind.models.patch_policy_decoder import PatchPolicyDecoderStep
 
 PARITY_MAX_ABS = 1e-4
+FRAME_CONFIGS = Path(__file__).resolve().parents[3] / "config" / "d12_frames"
+
+
+def lens_record(checkpoint: Path, config: DictConfig | ListConfig) -> dict | None:
+    """The training frames' lens contract(s) for the manifest.
+
+    From the checkpoint (`LensContractCallback`) when it has one, else from the run
+    config's `d12_frames.lens`, else from this repo's `d12_frames` config of the
+    run's frame source (runs from before the contract was recorded).
+
+    Raises:
+        LensContractError: If checkpoint and run config disagree.
+    """
+    saved = torch.load(checkpoint, map_location="cpu", weights_only=False, mmap=True)
+    configured = OmegaConf.select(config, "d12_frames.lens")
+    origin = "run_config"
+    if configured is None:
+        name = OmegaConf.select(config, "d12_frames.name", default="jpeg")
+        configured = OmegaConf.load(FRAME_CONFIGS / f"{name}.yaml").d12_frames.lens
+        origin = f"config/d12_frames/{name}.yaml"
+    if "lens" in saved:
+        if configured is not None and contracts(saved["lens"]) != contracts(configured):
+            message = "checkpoint and run config record different lens contracts"
+            raise LensContractError(message)
+        configured, origin = saved["lens"], "checkpoint"
+    found = contracts(configured)
+    return {"contract_sha256": found, "source": origin} if found else None
+
+
+def serving_record(
+    lens: dict | None, config: DictConfig | ListConfig, provenance: dict
+) -> dict | None:
+    """The serving chain for the manifest: `{template, sidecar}`.
+
+    `sidecar` is `lens.sidecar(spec)` of `d12_frames.lens.serving_template` (the run
+    config's, else this repo's config for the run's frame source): the frozen template
+    the truck's cameras feed (palleter: 1920x1080 UYVY -> d12_v1). cu-infer serves a
+    flow engine from it when the engine has no `<engine>.lens.json`, and refuses it
+    unless its contract is one of `lens.contract_sha256` (the training frames').
+
+    Raises:
+        LensContractError: If the serving template is not one the policy was trained
+            on, or the lens package (needed to write the sidecar) is missing.
+    """
+    if lens is None:
+        return None
+    template = OmegaConf.select(config, "d12_frames.lens.serving_template")
+    if template is None:
+        name = OmegaConf.select(config, "d12_frames.name", default="jpeg")
+        repo = OmegaConf.load(FRAME_CONFIGS / f"{name}.yaml").d12_frames.lens
+        template = None if repo is None else repo.get("serving_template")
+    if template is None:
+        return None
+    try:
+        import lens as lens_package  # ruff: ignore[import-outside-top-level]  # private yaak-ai/lens
+    except ImportError as error:
+        message = (
+            "writing the serving lens sidecar needs the lens package (yaak-ai/lens at "
+            "the revision in config/d12_frames/kit_png.yaml); pass --no-lens-sidecar to "
+            "export without it (serving then needs <engine>.lens.json or an allowlist row)"
+        )
+        raise LensContractError(message) from error
+    spec = lens_package.legacy_spec(str(template))
+    digest = lens_package.contract_sha256(spec)
+    if digest not in lens["contract_sha256"].values():
+        message = (
+            f"serving template {template} ({digest[:16]}) is not one of the training "
+            f"contracts {sorted(v[:16] for v in lens['contract_sha256'].values())}"
+        )
+        raise LensContractError(message)
+    return {
+        "template": str(template),
+        "sidecar": lens_package.sidecar(spec, provenance),
+    }
+
+
+def attach_serving(
+    lens: dict | None,
+    config: DictConfig | ListConfig,
+    output: Path,
+    checkpoint_sha256: str,
+) -> dict | None:
+    """Add `serving` to the manifest's lens record and write `model.onnx.lens.json`
+    (the same sidecar: copy it to `<engine>.lens.json` after trtexec, or let cu-infer
+    read it from the manifest)."""
+    serving = serving_record(
+        lens,
+        config,
+        {"exporter": "rmind export_d12_fm", "checkpoint_sha256": checkpoint_sha256},
+    )
+    if lens is None or serving is None:
+        return lens
+    (output / "model.onnx.lens.json").write_text(
+        json.dumps(serving["sidecar"], indent=2) + "\n"
+    )
+    return {**lens, "serving": serving}
 
 
 def main() -> None:
@@ -29,6 +125,11 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--seed", type=int, default=1337)
+    parser.add_argument(
+        "--no-lens-sidecar",
+        action="store_true",
+        help="do not write the serving lens sidecar (no lens package installed)",
+    )
     arguments = parser.parse_args()
     arguments.output.mkdir(parents=True, exist_ok=True)
     torch.set_float32_matmul_precision("highest")
@@ -50,12 +151,11 @@ def main() -> None:
     samples = windower(frames=positioner(row_table=rows))
     sample = samples.row(min(50, len(samples) - 1), named=True)
     batch_data = {}
+    frames = OmegaConf.select(config, "d12_frames.name", default="jpeg")
+    lens = lens_record(arguments.checkpoint, config)
     for camera in policy.cameras:
         images = [
-            simplejpeg.decode_jpeg(
-                (job / camera / "frames/256x144" / f"{index:06d}.jpg").read_bytes(),
-                colorspace="rgb",
-            )
+            read_frame(job, camera, index, frames)
             for index in sample[f"{camera}/frame_idx"]
         ]
         batch_data[camera] = (
@@ -153,6 +253,8 @@ def main() -> None:
             })
     with arguments.checkpoint.open("rb") as checkpoint_stream:
         checkpoint_sha256 = hashlib.file_digest(checkpoint_stream, "sha256").hexdigest()
+    if not arguments.no_lens_sidecar:
+        lens = attach_serving(lens, config, arguments.output, checkpoint_sha256)
     manifest = {
         "schema": "d12_flow_matching_v1",
         "action_head": "fm",
@@ -166,7 +268,13 @@ def main() -> None:
             "layout": "BTCHW",
             "normalization": "unit_rgb",
             "crop": None,
+            "frames": frames,
         },
+        # lens/v1 contract(s) of the training frames; serving asserts its plan's
+        # contract_sha256 is one of these (null: trained on non-lens frames).
+        # `serving.sidecar`: lens.sidecar() of the truck's chain, which cu-infer uses
+        # for the per-kit engine built from this ONNX.
+        "lens": lens,
         "observations": {
             "history": 6,
             "hz": 5,

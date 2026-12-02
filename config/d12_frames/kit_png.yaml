@@ -1,0 +1,27 @@
+# @package _global_
+# D12 frames made with the truck's own policy preprocessing (coppernic cu-infer
+# `nvmm_preprocess.cu`, production PTX flags, bit-identical on Orin and x86):
+# BT.709 limited UYVY -> RGB, bilinear to 576x324, bilinear to 256x144, unit RGB
+# stored losslessly as u8 = 255 * x. Data sheet:
+# /nasa/data/d12/yaak/README_frames_256x144_kit.md
+d12_frames:
+  name: kit_png
+  dir: 256x144_kit
+  ext: png
+  decoder:
+    _target_: rmind.data.d12_frames.decode_png_rgb
+    _partial_: true
+  # lens/v1 contract of these frames (yaak-ai/lens frozen templates): d12_v1 for
+  # the 1920x1080 videos, d12_v1_720p for the 1280x720 ones (the 2026-08-25 jobs).
+  # The input size is part of a contract, hence two. The dataloader asserts each
+  # frame dir against these, and the checkpoint / export manifest records them.
+  lens:
+    # yaak-ai/lens revision these digests come from (same pin in coppernic, rbyte,
+    # data); tests/test_d12_frames.py recomputes them with lens when installed.
+    rev: a08cc84cfafc71f8c02ba6e1706312e2b526bcf4
+    # the chain the truck feeds (1920x1080 UYVY cameras); export_d12_fm writes its
+    # lens.sidecar() into manifest.json for cu-infer
+    serving_template: d12_v1
+    contract_sha256:
+      d12_v1: 0cd61930563ba74d068faad6a7c2bb48f02f77b41ec3580afe2d8fb8bd841a06
+      d12_v1_720p: 11add57dc84b9f78be1162be756de9e21ce6c30cf9e6a0129f4ade2d208161e1
