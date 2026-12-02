@@ -28,13 +28,13 @@ def main() -> None:
     lens.bundle.verify(arguments.engine)
     record = lens.bundle.read(sidecar)
     directory = arguments.engine.parent
-    files = [arguments.engine.name]
-    if arguments.onnx.parent.resolve() == directory.resolve():
-        files += sorted(
-            path.name
-            for path in directory.glob(f"{arguments.onnx.name}*")
-            if not path.name.endswith((".lens.yaml", ".lens.json"))
-        )
+    # every file of the bundle directory (engine, its sidecar, ONNX + weights, manifest), so the
+    # README the export wrote is replaced by one that still lists them all
+    files = sorted(
+        path.name
+        for path in directory.iterdir()
+        if path.is_file() and path.name not in {"README.md", "lens.yaml"}
+    )
     (directory / "README.md").write_text(
         lens.bundle.readme(record, files, f"TensorRT engine {arguments.engine.name}")
     )

@@ -36,6 +36,7 @@ __all__ = [
     "LensBundleError",
     "LensWandbLogger",
     "check_checkpoint",
+    "check_model_transform",
     "checkpoint_record",
     "config_spec",
     "embed_onnx",
@@ -165,6 +166,49 @@ def check_checkpoint(checkpoint: Mapping[str, Any], spec: Any) -> dict[str, Any]
     return record
 
 
+def check_model_transform(model: torch.nn.Module, preprocess: Any) -> None:
+    """The image transform the model runs must be the config's `preprocess` spec.
+
+    A fine-tuned model takes its transform from the pretrained checkpoint's hyperparameters, not
+    from this run's config, so the bundle this run writes would describe the wrong preprocessing
+    if they differed. Called at startup by `rmind.scripts.train` for runs with `preprocess`.
+
+    Raises:
+        LensBundleError: If the model has no `LensTail` (e.g. a model pretrained with the old
+            torchvision transform) or one for another spec or split point.
+    """
+    from rmind.preprocess.transform import (  # ruff: ignore[import-outside-top-level]
+        LensTail,
+    )
+
+    spec = preprocess_spec(preprocess)
+    want = contract_sha256(spec)
+    tails = [m for m in model.modules() if isinstance(m, LensTail)]
+    if not tails:
+        message = (
+            "the run has `preprocess` but the model runs no LensTail: its image transform is not "
+            "the lens spec (a model pretrained before `preprocess`?), so a lens bundle would "
+            "describe the wrong preprocessing. Pretrain with a `*_lens` experiment first"
+        )
+        raise LensBundleError(message)
+    node = _container(preprocess)
+    at = _container(node.get("cache")).get("at")
+    for tail in tails:
+        if tail.contract_sha256 != want:
+            message = (
+                f"the model's LensTail runs contract {tail.contract_sha256[:16]}, the config's "
+                f"preprocess is {want[:16]}: fine-tune with the preprocess the model was "
+                "pretrained with (python -m lens diff tells what differs)"
+            )
+            raise LensBundleError(message)
+        if at is not None and tail.split.at != lens_package().split(spec, at).at:
+            message = (
+                f"the model's LensTail starts after {tail.split.at} ops, the config's "
+                f"preprocess.cache.at is {at}"
+            )
+            raise LensBundleError(message)
+
+
 _provenance = provenance
 
 
@@ -217,7 +261,13 @@ class LensBundleCallback(pl.Callback):
         checkpoint: dict[str, Any],
     ) -> None:
         if not isinstance(checkpoint.get(KEY), str):
-            return  # resuming / fine-tuning from a checkpoint made before bundles
+            # resuming from a checkpoint made before bundles: the model's own transform is checked
+            # at startup (check_model_transform); say that this checkpoint could not be
+            logger.warning(
+                "resuming from a checkpoint without a lens bundle; its preprocessing is unchecked",
+                contract=self.contract_sha256[:16],
+            )
+            return
         check_checkpoint(checkpoint, self.spec)
 
 

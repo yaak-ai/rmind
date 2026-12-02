@@ -1,0 +1,12 @@
+# @package _global_
+# Fine-tune a control transformer pretrained with `preprocess` (pretrain_lens and its variants).
+# The image transform comes from the pretrained checkpoint; `preprocess` must name the same spec
+# (the run stops at startup otherwise: rmind.preprocess.bundle.check_model_transform), and every
+# checkpoint and W&B model artifact of this run carries it as lens.yaml, so the fine-tuned model
+# exports with its bundle (export=yaak/control_transformer/finetuned_lens). E.g.
+#   just train experiment=yaak/control_transformer/finetune_lens \
+#     preprocess=yaak/control_transformer_400x224 model.artifact=<pretrained model artifact> ...
+defaults:
+  - /experiment/yaak/control_transformer/finetune
+  - /preprocess: yaak/control_transformer_256
+  - _self_

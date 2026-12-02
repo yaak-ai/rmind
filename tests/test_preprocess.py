@@ -293,3 +293,31 @@ def test_export_refuses_checkpoints_without_or_with_another_bundle(
     assert model_bundle(bare, OmegaConf.create({}), from_config=False) is None
     with pytest.raises(LensBundleError, match="has no `preprocess`"):
         model_bundle(trained, OmegaConf.create({}), from_config=False)
+
+
+def test_finetune_lens_composes_with_preprocess() -> None:
+    config = _compose(
+        f"{CT}finetune_lens", "preprocess=yaak/control_transformer_400x224"
+    )
+    assert config.model._target_.endswith("load_from_wandb_artifact")
+    assert out_hw(preprocess_spec(config.preprocess)) == [224, 400]
+
+
+def test_model_transform_must_be_the_preprocess_spec() -> None:
+    from rmind.preprocess.bundle import (  # ruff: ignore[import-outside-top-level]
+        check_model_transform,
+    )
+
+    wide = {"spec": _spec(size=[400, 224]), "cache": {"at": 1}}
+    square = {"spec": SPEC_256, "cache": {"at": 1}}
+    model = torch.nn.Sequential(LensTail(wide["spec"], at=1))
+    check_model_transform(model, wide)
+    # a fine-tune whose pretrained transform is another spec
+    with pytest.raises(LensBundleError, match="pretrained with"):
+        check_model_transform(model, square)
+    # the frames' split point differs
+    with pytest.raises(LensBundleError, match=r"cache\.at"):
+        check_model_transform(model, {**wide, "cache": {"at": 0}})
+    # a model pretrained with the old torchvision transform: no LensTail at all
+    with pytest.raises(LensBundleError, match="no LensTail"):
+        check_model_transform(torch.nn.Sequential(torch.nn.Identity()), square)
