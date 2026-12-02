@@ -20,6 +20,7 @@ from rmind.data.d12_frames import (
     frame_source,
     known_caches,
     resolve_lens,
+    saved_frames_contracts,
     unresolved,
     video_size,
 )
@@ -89,13 +90,17 @@ def test_frame_source_only_changes_streams(
                 assert source["decoder"]["_target_"] == decoder
                 assert source["_target_"] == "rmind.data.d12_frames.frame_source"
                 assert (source["lens"] is None) == (frames == "jpeg")
-    # nothing but the frame streams may differ from the legacy default
+    # nothing but the frame streams (and the lens-frame configs' `preprocess`, the model's
+    # lens spec) may differ from the legacy default
     left = OmegaConf.to_container(chosen, resolve=True)
     right = OmegaConf.to_container(default, resolve=True)
     assert isinstance(left, dict)
     assert isinstance(right, dict)
+    assert "preprocess" not in right
+    assert ("preprocess" in left) == (frames != "jpeg")
     for side in (left, right):
         del side["d12_frames"]
+        side.pop("preprocess", None)
         for split in ("train", "val"):
             del side["datamodule"][split]["dataset"]["streams"]
     assert left == right
@@ -157,11 +162,24 @@ def test_checkpoint_records_lens_contract() -> None:
     callback = LensContractCallback(lens=OmegaConf.create(KIT_LENS))
     checkpoint: dict = {}
     callback.on_save_checkpoint(None, None, checkpoint)  # ty:ignore[invalid-argument-type]
-    assert checkpoint["lens"] == KIT_LENS
+    # ckpt["lens"] belongs to the model's lens bundle (rmind.preprocess.bundle)
+    assert checkpoint["lens_frames"] == KIT_LENS
+    assert "lens" not in checkpoint
     callback.on_load_checkpoint(None, None, checkpoint)  # ty:ignore[invalid-argument-type]
     callback.on_load_checkpoint(None, None, {})  # ty:ignore[invalid-argument-type]
     with pytest.raises(LensContractError, match="differs"):
         LensContractCallback(lens=None).on_load_checkpoint(None, None, checkpoint)  # ty:ignore[invalid-argument-type]
+    # checkpoints from before bundles kept the table under ckpt["lens"]
+    legacy = {"lens": KIT_LENS}
+    callback.on_load_checkpoint(None, None, legacy)  # ty:ignore[invalid-argument-type]
+    assert saved_frames_contracts(legacy) == KIT_LENS
+    with pytest.raises(LensContractError, match="differs"):
+        LensContractCallback(lens=None).on_load_checkpoint(None, None, legacy)  # ty:ignore[invalid-argument-type]
+    # a JPEG run recorded "no contract": resuming it on kit frames is refused
+    with pytest.raises(LensContractError, match="differs"):
+        callback.on_load_checkpoint(None, None, {"lens_frames": None})  # ty:ignore[invalid-argument-type]
+    # a bundle (YAML text) under ckpt["lens"] is not a frames table
+    callback.on_load_checkpoint(None, None, {"lens": "lens_bundle: 1\n"})  # ty:ignore[invalid-argument-type]
 
 
 def _job(
@@ -242,7 +260,13 @@ def test_export_writes_the_serving_sidecar() -> None:
     assert serving is not None
     assert serving["template"] == "d12_v1"
     assert serving["sidecar"]["contract_sha256"] == D12_V1
-    assert serving["sidecar"]["semantics"] == lens.SEMANTICS_ID
+    # per-spec op semantics since lens bundles (older lens: the global id)
+    expected = (
+        lens.spec_semantics(lens.legacy_spec("d12_v1"))
+        if hasattr(lens, "spec_semantics")
+        else lens.SEMANTICS_ID
+    )
+    assert serving["sidecar"]["semantics"] == expected
     assert serving_record(None, config, {}) is None
     only_720 = {"contract_sha256": {"d12_v1_720p": D12_V1_720P}}
     with pytest.raises(LensContractError, match="not one of the training"):
@@ -276,7 +300,11 @@ def test_kit_png_full_config_leaves_digests_to_resolve() -> None:
     assert resolve_lens(None, []) is None
 
 
-def test_resolve_lens_from_the_cache_spec_json(tmp_path: Path) -> None:
+def test_resolve_lens_from_the_cache_spec_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # as with a lens that does not know the full-range templates yet: SPEC.json decides
+    monkeypatch.setattr("rmind.data.d12_frames._digest_from_lens", lambda _: None)
     record = _full_record("d12_v1_full", [1920, 1080])
     cache = _job(tmp_path, "job", (1920, 1080), record)
     lens = {"contract_sha256": {"d12_v1_full": None, "d12_v1_720p_full": None}}

@@ -16,8 +16,9 @@ Lens contract (yaak-ai/lens): the kit PNGs are the pre-normalisation image of th
 frozen lens templates `d12_v1` (1920x1080 videos) and `d12_v1_720p` (1280x720),
 whose `contract_sha256` digests `d12_frames.lens` carries. The dataloader refuses a
 frame directory made with another contract (`frame_source`), and training writes
-the contract into every checkpoint (`LensContractCallback`), from where the export
-puts it into the manifest for serving to assert. The legacy JPEGs have no contract
+the contracts into every checkpoint (`LensContractCallback`, `ckpt["lens_frames"]`), from
+where the export puts them into the manifest for serving to assert. The model's lens bundle
+(`rmind.preprocess.bundle`, `ckpt["lens"]`) records the serving spec next to them. The legacy JPEGs have no contract
 (`d12_frames.lens: null`) and are not checked.
 
 `kit_png_full` (templates `d12_v1_full` / `d12_v1_720p_full`: the same geometry
@@ -314,10 +315,15 @@ def frame_source(
 
 
 class LensContractCallback(pl.Callback):
-    """Store the frames' lens contract in each checkpoint; refuse to resume from a
-    checkpoint trained on another contract (cache == checkpoint)."""
+    """Store the frames' lens contracts in each checkpoint (`ckpt["lens_frames"]`); refuse to
+    resume from a checkpoint trained on other frames (cache == checkpoint).
 
-    KEY: Final = "lens"
+    `ckpt["lens"]` belongs to the model's lens bundle (`rmind.preprocess.bundle`, the lens.yaml
+    text). Checkpoints from before bundles keep this table under `ckpt["lens"]` as a mapping;
+    `saved_frames_contracts` reads both.
+    """
+
+    KEY: Final = "lens_frames"
 
     def __init__(self, lens: Any = None) -> None:
         super().__init__()
@@ -337,12 +343,28 @@ class LensContractCallback(pl.Callback):
         pl_module: pl.LightningModule,  # ruff: ignore[unused-method-argument]
         checkpoint: dict[str, Any],
     ) -> None:
-        if self.KEY not in checkpoint:
+        if self.KEY in checkpoint:
+            saved_node = checkpoint[self.KEY]
+        elif "lens" in checkpoint and not isinstance(checkpoint["lens"], str):
+            saved_node = checkpoint[
+                "lens"
+            ]  # before bundles: the table was ckpt["lens"]
+        else:
             return  # checkpoints from before the contract was recorded
-        saved = contracts(checkpoint[self.KEY])
+        saved = contracts(saved_node)
         if set(saved.values()) != set(contracts(self.lens).values()):
             message = (
                 f"checkpoint lens contract {sorted(saved)} differs from the "
                 f"configured frames' {sorted(contracts(self.lens))}"
             )
             raise LensContractError(message)
+
+
+def saved_frames_contracts(checkpoint: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The frames' `d12_frames.lens` node a checkpoint recorded: `ckpt["lens_frames"]`, or a
+    pre-bundle checkpoint's `ckpt["lens"]` mapping. None if it recorded none (the key may be
+    present with a null value: trained on the JPEGs)."""
+    if LensContractCallback.KEY in checkpoint:
+        return _plain(checkpoint[LensContractCallback.KEY])
+    legacy = checkpoint.get("lens")
+    return _plain(legacy) if isinstance(legacy, Mapping) else None

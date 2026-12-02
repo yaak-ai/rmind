@@ -1,0 +1,7 @@
+# @package _global_
+# Example: no crop, 400x224 input (25 x 14 patches of 16). Only the spec changes; img_size,
+# grid_size, foresight tokens and the Gram loss's patch count follow from it.
+defaults:
+  - /experiment/yaak/control_transformer/pretrain_lens
+  - override /preprocess: yaak/control_transformer_400x224
+  - _self_

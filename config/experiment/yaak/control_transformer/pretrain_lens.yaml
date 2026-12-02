@@ -1,0 +1,10 @@
+# @package _global_
+# The control transformer pretraining with its camera preprocessing as part of the config
+# (`preprocess`, config/preprocess/yaak/control_transformer_256.yaml): same model and data as
+# `pretrain`; the image transform, input size, patch grid and patch count are derived from the
+# lens spec, and every checkpoint / W&B model artifact carries it as lens.yaml (rmind.preprocess).
+defaults:
+  - /experiment/yaak/control_transformer/pretrain
+  - /preprocess: yaak/control_transformer_256
+  - override /model: yaak/control_transformer/lens
+  - _self_

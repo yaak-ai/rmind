@@ -14,3 +14,4 @@ d12_frames:
     fastupsample: true
   # no lens contract: these frames are not what any serving chain feeds the model
   lens: null
+# no `preprocess` either: a model trained on these frames has no lens bundle

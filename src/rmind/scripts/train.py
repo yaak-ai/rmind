@@ -11,6 +11,7 @@ from omegaconf import DictConfig, OmegaConf
 from pytorch_lightning.utilities import rank_zero_only
 from structlog import get_logger
 
+from rmind.preprocess.bundle import check_model_transform, with_lens_bundle
 from rmind.utils.precision import auto_precision
 
 logger = get_logger(__name__)
@@ -23,9 +24,15 @@ def _train(cfg: DictConfig) -> None:
     logger.debug("instantiating model", target=cfg.model._target_)
     model: pl.LightningModule = instantiate(cfg.model)
 
+    if cfg.get("preprocess") is not None:
+        # the transform the model runs (for a fine-tune: from the pretrained checkpoint) must be
+        # the spec the run's lens bundle records
+        check_model_transform(model, cfg.preprocess)
+
     logger.debug("instantiating datamodule", target=cfg.datamodule._target_)
     datamodule: pl.LightningDataModule = instantiate(cfg.datamodule)
 
+    with_lens_bundle(cfg)
     cfg.trainer.precision = auto_precision(cfg.trainer.precision)
     logger.debug("instantiating trainer", target=cfg.trainer._target_)
     trainer: pl.Trainer = instantiate(cfg.trainer)

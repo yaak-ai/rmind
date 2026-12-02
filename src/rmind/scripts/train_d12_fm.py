@@ -14,7 +14,7 @@ import torch
 import wandb
 from hydra import compose, initialize_config_dir
 from hydra.utils import instantiate
-from omegaconf import OmegaConf
+from omegaconf import ListConfig, OmegaConf
 
 from rmind.data.d12_frames import FRAME_FORMATS, resolve_lens, unresolved
 from rmind.models.patch_policy_continuous import PatchPolicyContinuous
@@ -58,6 +58,71 @@ def _resolve_frames_contract(config: Any, *, print_only: bool) -> None:
         raise ValueError(msg)
 
 
+WANDB_LOGGER = "pytorch_lightning.loggers.WandbLogger"
+
+
+def _check_image_size(config: Any) -> None:
+    """The model's input size and patch count must be the spec's (the D12 sizes are literals in
+    the experiment config; the spec is a frozen lens template, so they cannot drift silently).
+
+    Raises:
+        ValueError: If `image_resize` / `num_patches` disagree with `preprocess`.
+    """
+    from rmind.preprocess import (  # ruff: ignore[import-outside-top-level]
+        num_patches,
+        out_hw,
+        preprocess_spec,
+    )
+
+    spec = preprocess_spec(config.preprocess)
+    patch = int(config.preprocess.patch_size)
+    expected = {"image_resize": out_hw(spec), "num_patches": num_patches(spec, patch)}
+    for key, want in expected.items():
+        got = OmegaConf.select(config, key)
+        got = list(got) if isinstance(got, ListConfig) else got
+        if got is not None and got != want:
+            msg = f"{key}={got} but preprocess outputs {want} (patch {patch})"
+            raise ValueError(msg)
+
+
+def _smoke_artifact(config: Any, checkpoint: Path, directory: Path) -> Path | None:
+    """A local directory laid out like the run's W&B model artifact (None without
+    `preprocess`: no bundle to carry)."""
+    if OmegaConf.select(config, "preprocess") is None:
+        return None
+    from rmind.preprocess.bundle import (  # ruff: ignore[import-outside-top-level]
+        checkpoint_record,
+        write_bundle_dir,
+    )
+
+    directory.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(checkpoint, directory / "model.ckpt")
+    record = checkpoint_record(
+        torch.load(checkpoint, map_location="cpu", weights_only=False, mmap=True)
+    )
+    write_bundle_dir(directory, record, ["model.ckpt"], "rmind model (smoke)")
+    return directory
+
+
+def _add_lens_bundle(config: Any) -> None:
+    """Runs with `preprocess` (lens frames) record the model's lens bundle (the spec it serves
+    with: lens.yaml) in every checkpoint and W&B model artifact; the ONNX export and the engine
+    sidecars carry it on."""
+    if OmegaConf.select(config, "preprocess") is None:
+        return
+    _check_image_size(config)
+    config.trainer.callbacks.append({
+        "_target_": "rmind.preprocess.bundle.LensBundleCallback",
+        "preprocess": "${preprocess}",
+        "provenance": {
+            "frames": "${d12_frames.name}",
+            "frames_contract_sha256": "${d12_frames.lens.contract_sha256}",
+        },
+    })
+    if OmegaConf.select(config, "trainer.logger._target_") == WANDB_LOGGER:
+        config.trainer.logger._target_ = "rmind.preprocess.bundle.LensWandbLogger"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-dir", type=Path, required=True)
@@ -66,6 +131,12 @@ def main() -> None:
         "--print-config",
         action="store_true",
         help="write the resolved config to stdout and exit without training",
+    )
+    parser.add_argument(
+        "--smoke-accelerator",
+        choices=("gpu", "cpu"),
+        default="gpu",
+        help="--smoke on the CPU (3 fp32 steps; no GPU needed)",
     )
     parser.add_argument("--resume", type=Path)
     parser.add_argument("--camera-count", type=int, choices=(1, 3), default=3)
@@ -143,6 +214,7 @@ def main() -> None:
         "_target_": "rmind.data.d12_frames.LensContractCallback",
         "lens": "${d12_frames.lens}",
     })
+    _add_lens_bundle(config)
     if arguments.resume:
         config.ckpt_path = str(arguments.resume.resolve())
     if arguments.print_config:
@@ -156,14 +228,29 @@ def main() -> None:
         config.datamodule.val.dataset.samples.inputs.job_dir = [
             str(Path(config.paths.d12) / "2026-10-12--15-59-15")
         ]
+        gpu = arguments.smoke_accelerator == "gpu"
+        for split in () if gpu else ("train", "val"):  # no pinned memory without CUDA
+            OmegaConf.update(config, f"datamodule.{split}.pin_memory", value=False)
         pl.seed_everything(config.seed, workers=True)
         torch.set_float32_matmul_precision(config.matmul_precision)
         model = instantiate(config.model)
         data = instantiate(config.datamodule)
+        device = torch.device("cuda" if gpu else "cpu")
+        # the lens callbacks of the run (frames contracts + bundle), so the smoke checkpoint
+        # carries what a real one does
+        lens_callbacks = [
+            instantiate(callback)
+            for callback in config.trainer.callbacks
+            if str(callback.get("_target_", "")).startswith((
+                "rmind.data.d12_frames.",
+                "rmind.preprocess.",
+            ))
+        ]
         trainer = pl.Trainer(
-            accelerator="gpu",
+            accelerator=arguments.smoke_accelerator,
             devices=1,
-            precision="bf16-mixed",
+            precision="bf16-mixed" if gpu else "32-true",
+            callbacks=lens_callbacks,
             max_steps=3,
             limit_train_batches=12,
             limit_val_batches=2,
@@ -178,11 +265,23 @@ def main() -> None:
         trainer.fit(model, datamodule=data)
         checkpoint = directory / "smoke.ckpt"
         trainer.save_checkpoint(checkpoint)
-        restored = PatchPolicyContinuous.load_from_checkpoint(checkpoint).cuda().eval()
-        model.cuda().eval()
+        # the run config export_d12_fm takes (--config)
+        OmegaConf.save(config, directory / "smoke_resolved.yaml", resolve=True)
+        # the W&B model artifact layout (LensWandbLogger): model.ckpt + lens.yaml + README.md
+        bundle_dir = _smoke_artifact(config, checkpoint, directory / "smoke_artifact")
+        restored = (
+            PatchPolicyContinuous
+            .load_from_checkpoint(checkpoint, map_location=device)
+            .to(device)
+            .eval()
+        )
+        model.to(device).eval()
         batch = next(iter(data.val_dataloader()))
-        batch = model.transfer_batch_to_device(batch, torch.device("cuda"), 0)
-        with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
+        batch = model.transfer_batch_to_device(batch, device, 0)
+        with (
+            torch.no_grad(),
+            torch.autocast(device.type, dtype=torch.bfloat16, enabled=gpu),
+        ):
             torch.manual_seed(11)
             expected = model.eval()(batch)
             torch.manual_seed(11)
@@ -193,7 +292,9 @@ def main() -> None:
             json.dumps({
                 "smoke": "passed",
                 "steps": trainer.global_step,
-                "peak_gpu_gb": torch.cuda.max_memory_allocated() / 1e9,
+                "peak_gpu_gb": torch.cuda.max_memory_allocated() / 1e9 if gpu else 0.0,
+                "checkpoint": str(checkpoint),
+                "artifact": None if bundle_dir is None else str(bundle_dir),
             })
             + "\n"
         )
