@@ -17,6 +17,14 @@ from torch.utils._pytree import (  # ruff: ignore[import-private-name]
 )
 
 from rmind.config import HydraConfig
+from rmind.preprocess.bundle import KEY as BUNDLE_KEY
+from rmind.preprocess.bundle import (
+    LensBundleError,
+    check_checkpoint,
+    config_spec,
+    embed_onnx,
+    write_bundle_dir,
+)
 from rmind.utils.patch import monkeypatched
 
 # tensordict's global dicts mutated during export tracing cause a spurious
@@ -52,7 +60,47 @@ def _pkg_version(name: str) -> str | None:
         return None
 
 
-def _upload_to_wandb(config: Config) -> None:
+def _lens_bundle(cfg: DictConfig, config: Config) -> dict[str, Any] | None:
+    """The source checkpoint's lens bundle, checked against the export config's `preprocess`.
+
+    Raises:
+        LensBundleError: If the config has a `preprocess` spec and the checkpoint has no bundle
+            or one for another spec, or the checkpoint has a bundle the config does not state.
+    """
+    spec = config_spec(cfg)
+    source_ref = getattr(config.model, "artifact", None)
+    if source_ref is None:
+        if spec is not None:
+            msg = "preprocess is set but the model is not loaded from a checkpoint artifact"
+            raise LensBundleError(msg)
+        return None
+    from rmind.utils._wandb import (  # ruff: ignore[import-outside-top-level]
+        LoadableFromArtifact,
+    )
+
+    ckpt_path = LoadableFromArtifact.download_wandb_artifact(
+        source_ref, getattr(config.model, "filename", "model.ckpt")
+    )
+    checkpoint = torch.load(
+        ckpt_path, map_location="cpu", weights_only=False, mmap=True
+    )
+    if spec is None:
+        if isinstance(checkpoint.get(BUNDLE_KEY), str):
+            msg = (
+                f"{source_ref} carries a lens bundle; export it with its preprocess config "
+                "(the experiment's `preprocess`), so the input shape follows the spec"
+            )
+            raise LensBundleError(msg)
+        return None
+    record = check_checkpoint(checkpoint, spec)
+    prov = {
+        **(record.get("provenance") or {}),
+        "export": {"source_artifact": source_ref},
+    }
+    return {**record, "provenance": prov}
+
+
+def _upload_to_wandb(config: Config, bundle: dict[str, Any] | None = None) -> None:
     # Log the exported `.onnx` to the same wandb run that produced the source
     # checkpoint, so it lands as a sibling output artifact in the run's lineage.
     import wandb  # ruff: ignore[import-outside-top-level]
@@ -99,16 +147,25 @@ def _upload_to_wandb(config: Config) -> None:
             "output_names": (
                 list(config.output_names) if config.output_names else None
             ),
+            "lens": None
+            if bundle is None
+            else {
+                "contract_sha256": bundle["contract_sha256"],
+                "semantics": bundle["semantics"],
+            },
             "torch_version": torch.__version__,
             "onnx_version": _pkg_version("onnx"),
             "onnxruntime_version": _pkg_version("onnxruntime"),
         },
     )
     artifact.add_file(local_path=config.f.as_posix())
+    if bundle is not None:
+        for name in (f"{config.f.name}.lens.yaml", "lens.yaml", "README.md"):
+            artifact.add_file(local_path=(config.f.parent / name).as_posix())
     if config.external_data:
         # weights spill into sibling files sharing the .onnx stem
         for path in config.f.parent.glob(f"{config.f.name}*"):
-            if path != config.f:
+            if path != config.f and not path.name.endswith(".lens.yaml"):
                 artifact.add_file(local_path=path.as_posix())
 
     _ = run.log_artifact(artifact)
@@ -173,9 +230,21 @@ def main(cfg: DictConfig) -> None:
         artifacts=config.artifacts_dir.resolve().as_posix(),
     )
 
+    bundle = _lens_bundle(cfg, config)
+    if bundle is not None:
+        # the model's preprocessing travels in the ONNX metadata and beside the file
+        embed_onnx(config.f, bundle)
+        files = sorted(
+            p.name
+            for p in config.f.parent.glob(f"{config.f.name}*")
+            if not p.name.endswith((".lens.yaml", ".lens.json"))
+        )
+        write_bundle_dir(config.f.parent, bundle, files, f"rmind ONNX {config.f.stem}")
+        logger.debug("lens bundle", contract=bundle["contract_sha256"][:16])
+
     if config.upload_to_wandb:
         logger.debug("uploading to wandb")
-        _upload_to_wandb(config)
+        _upload_to_wandb(config, bundle)
 
 
 if __name__ == "__main__":

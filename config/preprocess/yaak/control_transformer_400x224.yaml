@@ -1,0 +1,24 @@
+# @package preprocess
+# Example: the control transformer without the crop, on a rectangular 400x224 input
+# (25 x 14 = 350 patches of 16). The ONLY change against control_transformer_256 is ops[1]:
+#
+#   $ python -m lens diff control_transformer_256 control_transformer_400x224 --cache-at 1
+#     ops[1] resize pil_bilinear.size: [256, 256] -> [400, 224]
+#     ops[1] resize pil_bilinear.box: [0, 2, 576, 322] -> (removed)
+#     Verdict: retrain only (the 576x324 frames stay valid)
+#
+# Image size, patch grid, foresight tokens and the Gram loss follow from the spec.
+defaults:
+  - /preprocess/yaak/control_transformer_256@_here_
+  - _self_
+
+spec:
+  ops:
+    - op: resize
+      size: [576, 324]
+      filter: pil_bilinear
+      border: image
+    - op: resize
+      size: [400, 224]
+      filter: pil_bilinear
+      border: image

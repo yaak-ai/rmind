@@ -14,10 +14,24 @@ import torch
 from hydra.utils import instantiate
 from omegaconf import DictConfig, ListConfig, OmegaConf
 
-from rmind.data.d12_frames import LensContractError, contracts, read_frame
+from rmind.data.d12_frames import (
+    LensContractCallback,
+    LensContractError,
+    contracts,
+    read_frame,
+    saved_frames_contracts,
+)
 from rmind.models.d12_flow_decoder import OUTPUT_NAMES, D12FlowDecoderStep
 from rmind.models.patch_policy_continuous import PatchPolicyContinuous
 from rmind.models.patch_policy_decoder import PatchPolicyDecoderStep
+from rmind.preprocess.bundle import KEY as BUNDLE_KEY
+from rmind.preprocess.bundle import (
+    LensBundleError,
+    check_checkpoint,
+    config_spec,
+    embed_onnx,
+    write_bundle_dir,
+)
 
 PARITY_MAX_ABS = 1e-4
 FRAME_CONFIGS = Path(__file__).resolve().parents[3] / "config" / "d12_frames"
@@ -40,11 +54,12 @@ def lens_record(checkpoint: Path, config: DictConfig | ListConfig) -> dict | Non
         name = OmegaConf.select(config, "d12_frames.name", default="jpeg")
         configured = OmegaConf.load(FRAME_CONFIGS / f"{name}.yaml").d12_frames.lens
         origin = f"config/d12_frames/{name}.yaml"
-    if "lens" in saved:
-        if configured is not None and contracts(saved["lens"]) != contracts(configured):
+    recorded = saved_frames_contracts(saved)
+    if recorded is not None or LensContractCallback.KEY in saved:
+        if configured is not None and contracts(recorded) != contracts(configured):
             message = "checkpoint and run config record different lens contracts"
             raise LensContractError(message)
-        configured, origin = saved["lens"], "checkpoint"
+        configured, origin = recorded, "checkpoint"
     found = contracts(configured)
     return {"contract_sha256": found, "source": origin} if found else None
 
@@ -118,6 +133,92 @@ def attach_serving(
     return {**lens, "serving": serving}
 
 
+def model_bundle(
+    checkpoint: Path, config: DictConfig | ListConfig, *, from_config: bool
+) -> dict | None:
+    """The model's lens bundle record (lens.yaml), checked against the run config.
+
+    The checkpoint must carry one (`LensBundleCallback`) whose contract is the config's
+    `preprocess` spec. `from_config` adopts the config's spec for a checkpoint trained before
+    bundles (recorded in the provenance). None when the run has no `preprocess` (JPEG frames).
+
+    Raises:
+        LensBundleError: If the checkpoint has no bundle or one for another preprocessing.
+    """
+    spec = config_spec(config)
+    saved = torch.load(checkpoint, map_location="cpu", weights_only=False, mmap=True)
+    if spec is None:
+        if isinstance(saved.get(BUNDLE_KEY), str):
+            message = (
+                "the checkpoint has a lens bundle but the run config has no `preprocess`; "
+                "pass the run's own resolved config"
+            )
+            raise LensBundleError(message)
+        return None
+    if from_config and not isinstance(saved.get(BUNDLE_KEY), str):
+        import lens as lens_package  # ruff: ignore[import-outside-top-level]  # private
+
+        from rmind.preprocess.bundle import (  # ruff: ignore[import-outside-top-level]
+            provenance,
+        )
+
+        prov = provenance(
+            OmegaConf.select(config, "preprocess"),
+            {
+                "adopted": "export --lens-from-config: the checkpoint predates lens bundles"
+            },
+        )
+        return lens_package.bundle.record(spec, prov)
+    try:
+        return check_checkpoint(saved, spec)
+    except LensBundleError as error:
+        message = (
+            f"refusing to export {checkpoint.name}: {error}. Retrain with this config, or "
+            "export with the run's own config"
+        )
+        raise LensBundleError(message) from None
+
+
+def attach_bundle(
+    bundle: dict | None,
+    lens: dict | None,
+    graph: Path,
+    checkpoint_sha256: str,
+    name: str,
+) -> dict | None:
+    """Embed the bundle in the ONNX (metadata + model.onnx.lens.yaml), write lens.yaml +
+    README.md beside it, and point the manifest's lens record at it (no bundle: unchanged)."""
+    if bundle is None:
+        return lens
+    export = {
+        "export": {
+            "tool": "rmind export_d12_fm",
+            "checkpoint_sha256": checkpoint_sha256,
+        }
+    }
+    bundle = {**bundle, "provenance": {**(bundle.get("provenance") or {}), **export}}
+    embed_onnx(graph, bundle)
+    files = sorted(
+        path.name
+        for path in graph.parent.glob(f"{graph.name}*")
+        if not path.name.endswith((".lens.yaml", ".lens.json"))
+    )
+    write_bundle_dir(
+        graph.parent,
+        bundle,
+        [*files, "manifest.json"],
+        f"D12 flow-matching policy ({name})",
+    )
+    return {
+        **(lens or {}),
+        "bundle": {
+            "sidecar": "lens.yaml",
+            "contract_sha256": bundle["contract_sha256"],
+            "semantics": bundle["semantics"],
+        },
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", type=Path, required=True)
@@ -130,8 +231,20 @@ def main() -> None:
         action="store_true",
         help="do not write the serving lens sidecar (no lens package installed)",
     )
+    parser.add_argument(
+        "--lens-from-config",
+        action="store_true",
+        help="checkpoint trained before lens bundles: take the bundle from the run "
+        "config's preprocess spec (recorded as adopted in the provenance)",
+    )
     arguments = parser.parse_args()
     arguments.output.mkdir(parents=True, exist_ok=True)
+    # refuse before the (slow) export: no bundle, or trained on another preprocessing
+    bundle = model_bundle(
+        arguments.checkpoint,
+        OmegaConf.load(arguments.config),
+        from_config=arguments.lens_from_config,
+    )
     torch.set_float32_matmul_precision("highest")
     torch.manual_seed(arguments.seed)
     policy = (
@@ -255,6 +368,9 @@ def main() -> None:
         checkpoint_sha256 = hashlib.file_digest(checkpoint_stream, "sha256").hexdigest()
     if not arguments.no_lens_sidecar:
         lens = attach_serving(lens, config, arguments.output, checkpoint_sha256)
+    lens = attach_bundle(
+        bundle, lens, graph, checkpoint_sha256, arguments.checkpoint.name
+    )
     manifest = {
         "schema": "d12_flow_matching_v1",
         "action_head": "fm",

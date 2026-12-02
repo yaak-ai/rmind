@@ -1,0 +1,145 @@
+# The control transformer with its camera preprocessing taken from `preprocess.spec`
+# (config/preprocess/yaak/*): nothing in here repeats the crop, the input size or the patch grid.
+# Identical to raw.yaml otherwise. Lists cannot be merged by index, so the input_transform list
+# is restated with only its `image` entry changed (tests/test_preprocess.py checks that the
+# resolved config differs from raw.yaml only in the derived fields).
+defaults:
+  - /model/yaak/control_transformer/raw@_here_
+  - _self_
+
+episode_builder:
+  special_tokens:
+    foresight:
+      cam_front_left:
+        _target_: builtins.range
+        _args_:
+          - ${lens.num_patches:${preprocess.spec},${preprocess.patch_size}}
+
+  input_transform:
+    _target_: torch.nn.Sequential
+    _convert_: all
+    _args_:
+      - _target_: rmind.components.nn.Remapper
+        paths:
+          image:
+            cam_front_left: [data, cam_front_left]
+
+          continuous:
+            speed: [data, meta/VehicleMotion/speed]
+            gas_pedal: [data, meta/VehicleMotion/gas_pedal_normalized]
+            gas_pedal_diff: [data, meta/VehicleMotion/gas_pedal_normalized]
+            brake_pedal: [data, meta/VehicleMotion/brake_pedal_normalized]
+            brake_pedal_diff: [data, meta/VehicleMotion/brake_pedal_normalized]
+            steering_angle: [data, meta/VehicleMotion/steering_angle_normalized]
+            steering_angle_diff:
+              [data, meta/VehicleMotion/steering_angle_normalized]
+
+          context:
+            waypoints: [data, waypoints/xy_normalized]
+
+          discrete:
+            turn_signal: [data, meta/VehicleState/turn_signal]
+
+      - _target_: rmind.components.nn.ChunkFields
+        episode_length: ${episode_length}
+        action_horizon: ${action_horizon}
+        unfold_paths:
+          - [continuous, gas_pedal]
+          - [continuous, brake_pedal]
+          - [continuous, steering_angle]
+          - [discrete, turn_signal]
+
+      - _target_: rmind.components.containers.ModuleDict
+        modules:
+          # the spec's tail (ops after preprocess.cache.at + normalisation) on the cached
+          # RGB8 frames: (..., H, W, 3) uint8 -> (..., 3, h, w) float, the serving bytes
+          image:
+            _target_: rmind.preprocess.transform.LensTail
+            spec: ${preprocess.spec}
+            at: ${preprocess.cache.at}
+
+          continuous:
+            speed:
+              _target_: rmind.components.nn.AtLeast3D
+
+            gas_pedal:
+              _target_: rmind.components.nn.AtLeast3D
+
+            gas_pedal_diff:
+              _target_: rmind.components.nn.Sequential
+              _args_:
+                # drop the action_horizon=1 chunk axis so DiffLast diffs over T
+                - _target_: rmind.components.nn.Squeeze
+                  dim: -1
+                - _target_: rmind.components.nn.DiffLast
+                  append:
+                    _target_: hydra.utils.get_object
+                    path: math.nan
+
+            brake_pedal:
+              _target_: rmind.components.nn.AtLeast3D
+
+            brake_pedal_diff:
+              _target_: rmind.components.nn.Sequential
+              _args_:
+                - _target_: rmind.components.nn.Squeeze
+                  dim: -1
+                - _target_: rmind.components.nn.DiffLast
+                  append:
+                    _target_: hydra.utils.get_object
+                    path: math.nan
+
+            steering_angle:
+              _target_: rmind.components.nn.AtLeast3D
+
+            steering_angle_diff:
+              _target_: rmind.components.nn.Sequential
+              _args_:
+                - _target_: rmind.components.nn.Squeeze
+                  dim: -1
+                - _target_: rmind.components.nn.DiffLast
+                  append:
+                    _target_: hydra.utils.get_object
+                    path: math.nan
+
+          discrete:
+            _target_: rmind.components.nn.AtLeast3D
+
+          context:
+            _target_: torch.nn.Identity
+
+      - _target_: rmind.components.nn.StackFields
+        out_key: joint_actions
+        paths:
+          gas_pedal: [continuous, gas_pedal]
+          brake_pedal: [continuous, brake_pedal]
+          steering_angle: [continuous, steering_angle]
+          turn_signal: [discrete, turn_signal]
+
+  embeddings:
+    modules:
+      image:
+        _target_: torch.nn.Sequential
+        _args_:
+          - _target_: rmind.components.timm_backbone.TimmBackbone
+            model_name: vit_small_patch16_dinov3.lvd1689m
+            out_indices: [10]
+            img_size: ${lens.out_hw:${preprocess.spec}}
+          - _target_: einops.layers.torch.Rearrange
+            pattern: "... c h w -> ... (h w) c"
+
+      foresight:
+        _target_: rmind.components.nn.Embedding
+        num_embeddings: ${lens.num_patches:${preprocess.spec},${preprocess.patch_size}}
+        embedding_dim: ${encoder_embedding_dim}
+
+objectives:
+  modules:
+    forward_dynamics:
+      patch_pos_embed:
+        grid_size: ${lens.grid:${preprocess.spec},${preprocess.patch_size}}
+      losses:
+        modules:
+          foresight:
+            cam_front_left:
+              patches: ${lens.num_patches:${preprocess.spec},${preprocess.patch_size}}

@@ -11,6 +11,7 @@ from omegaconf import DictConfig, OmegaConf
 from pytorch_lightning.utilities import rank_zero_only
 from structlog import get_logger
 
+from rmind.preprocess.bundle import with_lens_bundle
 from rmind.utils.precision import auto_precision
 
 logger = get_logger(__name__)
@@ -26,6 +27,7 @@ def _train(cfg: DictConfig) -> None:
     logger.debug("instantiating datamodule", target=cfg.datamodule._target_)
     datamodule: pl.LightningDataModule = instantiate(cfg.datamodule)
 
+    with_lens_bundle(cfg)
     cfg.trainer.precision = auto_precision(cfg.trainer.precision)
     logger.debug("instantiating trainer", target=cfg.trainer._target_)
     trainer: pl.Trainer = instantiate(cfg.trainer)

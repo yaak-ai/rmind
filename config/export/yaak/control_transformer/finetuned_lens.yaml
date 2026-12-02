@@ -1,0 +1,24 @@
+# @package _global_
+# Export a control transformer trained with `preprocess` (experiment
+# yaak/control_transformer/pretrain_lens and its variants). The ONNX takes the lens output as is
+# (serving runs the spec, normalisation included), so the graph's image transform is the
+# identity and the input shape follows the spec. Pass the run's preprocess choice, e.g.
+#   just export-onnx export=yaak/control_transformer/finetuned_lens \
+#     preprocess=yaak/control_transformer_400x224 model.artifact=<entity>/<project>/model-<id>:<v>
+# The export refuses a checkpoint whose lens bundle is missing or for another spec, embeds
+# lens.yaml in the ONNX metadata and writes lens.yaml + README.md next to the .onnx.
+defaults:
+  - /export/yaak/control_transformer/finetuned
+  - /preprocess: yaak/control_transformer_256
+  - _self_
+
+model:
+  hparams_jq: |
+    delpaths([paths | select(.. | type == "string" and endswith("_diff")), ["episode_builder", "input_transform", "_args_", 1]])
+    | .episode_builder.input_transform._args_[1].modules.image = {"_target_": "torch.nn.Identity"}
+    | .objectives.modules.policy.sample_codes = false
+
+input:
+  data:
+    cam_front_left:
+      _args_: ${lens.shape:${preprocess.spec},1,6}

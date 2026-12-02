@@ -23,3 +23,13 @@ d12_frames:
     contract_sha256:
       d12_v1_full: null
       d12_v1_720p_full: null
+# The model's preprocessing (rmind.preprocess): the serving template above, by name. Every
+# checkpoint, W&B model artifact, ONNX export and engine of this run carries it as lens.yaml.
+preprocess:
+  template: ${d12_frames.lens.serving_template}
+  patch_size: 16
+  cache:
+    # the frames are the whole chain before normalisation (a standard lens frame cache)
+    at: geometry
+    check: true # frame_source asserts each frame directory's contract
+    datasheet: ${paths.d12}/README_frames_${d12_frames.dir}.md

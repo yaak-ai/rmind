@@ -1,0 +1,50 @@
+# @package preprocess
+# Camera preprocessing of the car control transformer (cam_front_left): the ONE place to change
+# it. A lens/v1 spec (yaak-ai/lens docs/spec.md). The model's input size, patch grid and patch
+# count are derived from it (${lens.out_hw:...}, ${lens.grid:...}, ${lens.num_patches:...}), the
+# training transform runs its tail (rmind.preprocess.transform.LensTail), and every checkpoint,
+# W&B model artifact, ONNX export and engine carries it as lens.yaml.
+#
+# The chain car-autonomy serves (coppernic apps/car-autonomy): the 1920x1080 RGB surface the
+# video decoder hands over (colour conversion outside lens: external_rgb8) -> 576x324 -> the centre
+# 576x320 (rows 2..322) resized to 256x256 -> ImageNet normalisation.
+# What changes when you edit it: python -m lens diff <old.yaml> <new.yaml> --cache-at 1
+spec:
+  lens: 1
+  input:
+    format: rgb8
+    size: [1920, 1080]
+    matrix: external
+    range: external
+    chroma: external
+    source: external_rgb8
+  ops:
+    - op: resize
+      size: [576, 324]
+      filter: pil_bilinear
+      border: image
+    - op: resize
+      size: [256, 256]
+      filter: pil_bilinear
+      border: image
+      box: [0, 2, 576, 322]
+  output:
+    dtype: f32
+    layout: chw
+    norm:
+      mean: [0.485, 0.456, 0.406]
+      std: [0.229, 0.224, 0.225]
+    norm_impl: exact_v1
+
+# the image backbone's patch size (vit_small_patch16_dinov3)
+patch_size: 16
+
+cache:
+  # The training frames are the 576x324 image: the spec's prefix after ops[0]. LensTail runs
+  # ops[1:] + normalisation on each batch, so crop / size / aspect changes need no new frames.
+  at: 1
+  # The car's 576x324 frames are ffmpeg JPEGs, not a lens prefix cache: they carry no prefix
+  # record to assert (a known train/serve gap of the decode + first resize). Set true for a lens
+  # prefix cache (lens.cache.write_prefix_record).
+  check: false
+  datasheet: null

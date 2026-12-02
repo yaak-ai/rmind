@@ -119,6 +119,9 @@ export-onnx *ARGS: generate-config
         --config-name export_onnx.yaml \
         {{ ARGS }}
 
+# builds the engine, then writes <engine>.lens.yaml (the ONNX's lens bundle, bound to the
+# engine's and the ONNX's sha256) and a README.md: the engine never travels without its
+# preprocessing. Needs an ONNX exported with its lens bundle (lens package installed).
 convert-models model engine:
     trtexec \
         --onnx="{{ model }}" \
@@ -127,6 +130,8 @@ convert-models model engine:
         --avgTiming=16 \
         --memPoolSize=workspace:24G \
         --builderOptimizationLevel=5
+    uv run python -m rmind.scripts.bind_engine "{{ engine }}" --onnx "{{ model }}" \
+        --prov builder=trtexec "tensorrt=$(trtexec 2>&1 | grep -o 'TensorRT v[0-9]*' | head -1)"
 
 onnxvis *ARGS:
     uvx --python 3.12 --with=ai-edge-model-explorer --from=model-explorer-onnx onnxvis {{ ARGS }}
