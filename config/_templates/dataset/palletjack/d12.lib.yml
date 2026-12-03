@@ -116,13 +116,13 @@ _convert_: all
 streams: #@ streams(jobs, camera_names)
 
 samples:
-  # A handful of jobs, each decoded once at startup. The default pipefunc executor
-  # is a process pool sized to every core, which for this tiny map just eagerly
-  # forks dozens of idle workers; a small thread pool is the right size, and the
-  # mcap decode is Rust that releases the GIL so threads actually run in parallel.
+  # Each job decoded once at startup. The message decode holds the GIL (16 threads ran no faster
+  # than 4, ~3.5 cores), so a process pool, sized well under the core count: the default pipefunc
+  # executor (one process per core) forks dozens of workers. Cap each worker's native pools with
+  # POLARS_MAX_THREADS / RAYON_NUM_THREADS (train_variant.sh sets 2).
   executor:
-    _target_: concurrent.futures.ThreadPoolExecutor
-    max_workers: 4
+    _target_: concurrent.futures.ProcessPoolExecutor
+    max_workers: 16
 
   inputs:
     # one job directory per pipeline invocation
