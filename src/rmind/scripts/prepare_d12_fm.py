@@ -25,6 +25,12 @@ def main() -> None:
         "--datamodule",
         help="e.g. palletjack/d12_fm_sim (simulated jobs; default: the layout's real one)",
     )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=16,
+        help="jobs inspected at once (threads; the readers run in native code)",
+    )
     arguments = parser.parse_args()
     arguments.output.mkdir(parents=True, exist_ok=True)
     config_dir = Path(__file__).resolve().parents[3] / "config"
@@ -93,7 +99,7 @@ def main() -> None:
             }
             return audit, actions
 
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        with ThreadPoolExecutor(max_workers=arguments.workers) as pool:
             for audit, actions in pool.map(inspect_job, jobs):
                 manifest["jobs"].append(audit)
                 if split == "train":
