@@ -3,6 +3,7 @@
 import argparse
 import json
 import multiprocessing
+import os
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
@@ -115,6 +116,9 @@ def main() -> None:
         stage_funcs = [
             OmegaConf.to_container(stage.func, resolve=True) for stage in stages[:3]
         ]
+        # each worker's native pools (polars, rayon) default to every core: n workers x all cores thrashes the host
+        for var in ("POLARS_MAX_THREADS", "RAYON_NUM_THREADS"):
+            os.environ.setdefault(var, "2")
         with ProcessPoolExecutor(
             max_workers=arguments.workers,
             mp_context=multiprocessing.get_context("spawn"),
