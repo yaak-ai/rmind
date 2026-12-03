@@ -92,3 +92,16 @@ just predict inference=yaak/control_transformer/drahve model=yaak/control_transf
 ```
 
 </details>
+
+## Yaak stack
+
+This repo is part of the Yaak stack. For how it connects to the other repos and the stack-wide
+principles, read [`yaak-ai/stack`](https://github.com/yaak-ai/stack):
+`gh api repos/yaak-ai/stack/contents/README.md -H 'Accept: application/vnd.github.raw'`
+
+If your change alters anything that page or
+[`repos/rmind.md`](https://github.com/yaak-ai/stack/blob/main/repos/rmind.md) describes, open a
+PR on `yaak-ai/stack` too and link the two PRs. That covers: what this repo consumes or produces,
+an interface another repo reads (file format, topic, API, model export, artifact name, config
+key), a new embodiment, a new or removed repo dependency, or an exception to a principle. Internal
+refactors, bug fixes and build changes don't need it.
