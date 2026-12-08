@@ -31,6 +31,13 @@ def main() -> None:
     )
     parser.add_argument("--steering-weight", type=float, default=1.0)
     parser.add_argument(
+        "--speed-tokenizer",
+        choices=("uniform", "mulaw"),
+        default="uniform",
+        help="speed token bins: uniform over the config's range, or mu-law over the same "
+        "range (most bins near zero: standing vs creeping stay distinguishable)",
+    )
+    parser.add_argument(
         "overrides",
         nargs="*",
         help="extra Hydra overrides, e.g. trainer.max_epochs=40 (after the audited ones)",
@@ -81,9 +88,31 @@ def main() -> None:
         OmegaConf.update(
             config, "datamodule.train.balanced_fraction", 0.5, force_add=True
         )
+    if arguments.speed_tokenizer == "mulaw":
+        uniform = config.model.speed_tokenizer
+        OmegaConf.update(
+            config,
+            "model.speed_tokenizer",
+            {
+                "_target_": "rmind.components.nn.Sequential",
+                "_args_": [
+                    {
+                        "_target_": "rmind.components.norm.Scaler",
+                        "in_range": list(uniform.range),
+                        "out_range": [-1.0, 1.0],
+                    },
+                    {
+                        "_target_": "rmind.components.norm.MuLawEncoding",
+                        "quantization_channels": int(uniform.bins),
+                    },
+                ],
+            },
+            merge=False,
+        )
     config.wandb.tags += [
         f"sampling:{arguments.sampling}",
         f"steering_weight:{arguments.steering_weight}",
+        f"speed_tokenizer:{arguments.speed_tokenizer}",
     ]
     OmegaConf.update(config, "trainer.default_root_dir", str(directory), force_add=True)
     OmegaConf.update(config, "trainer.logger.save_dir", str(directory), force_add=True)

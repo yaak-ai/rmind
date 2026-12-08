@@ -74,10 +74,12 @@ patch_projection:
   out_features: ${policy_embedding_dim}
 
 # SIGNED range: the palletjack drives backwards as much as forwards, and
-# `lindelot/vehicle_state.speed` reports that with a sign (down to -3.4 m/s on the
+# `lindelot/vehicle_state.speed` reports that with a sign (down to -3.4 on the
 # recordings so far). A [0, 15] range clamped every reverse reading into bin 0,
-# making "reversing" indistinguishable from "stationary". 64 bins over 30 m/s is
-# 0.47 m/s per bin, which is finer than the actuation resolution anyway.
+# making "reversing" indistinguishable from "stationary". The value is km/h (the
+# 0x210 `linde/speed.speed_kmh`; palleter feeds the same at inference), so 64 bins
+# over 30 km/h are 0.47 km/h (0.13 m/s) each and standing shares a bin with creeping.
+# `train_d12_fm --speed-tokenizer mulaw` puts mu-law bins over the same range instead.
 speed_tokenizer:
   _target_: rmind.components.norm.UniformBinner
   range: [-15.0, 15.0]
