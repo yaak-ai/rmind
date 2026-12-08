@@ -26,6 +26,16 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--seed", type=int, default=1337)
+    parser.add_argument(
+        "--parity-tol",
+        type=float,
+        default=1e-4,
+        help=(
+            "largest |ONNX Runtime - PyTorch| allowed on any output (the KV-cache "
+            "outputs can differ by float rounding at ~1e-4 while the actions agree "
+            "to ~1e-7)"
+        ),
+    )
     arguments = parser.parse_args()
     arguments.output.mkdir(parents=True, exist_ok=True)
     torch.set_float32_matmul_precision("highest")
@@ -131,7 +141,7 @@ def main() -> None:
         name: float(np.max(np.abs(value - expected.detach().cpu().numpy())))
         for name, value, expected in zip(OUTPUT_NAMES, actual, outputs, strict=True)
     }
-    if max(errors.values()) > 1e-4:
+    if max(errors.values()) > arguments.parity_tol:
         raise RuntimeError(f"ONNX parity failed: {errors}")
     fixtures = {"inputs": [], "outputs": []}
     for section, names, tensors in [
