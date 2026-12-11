@@ -202,7 +202,21 @@ ignore = [
   "too-many-positional-arguments",
   "too-many-statements"
 ]
+"src/rmind/scripts/camera_preprocess_cache.py" = [
+  "complex-structure",
+  "import-outside-top-level",
+  "start-process-with-partial-path",
+  "subprocess-without-shell-equals-true",
+  "suspicious-subprocess-import",
+  "too-many-arguments",
+  "too-many-branches",
+  "too-many-locals",
+  "too-many-positional-arguments",
+  "too-many-statements"
+]
 "src/rmind/scripts/export_d12_fm.py" = [
+  "complex-structure",
+  "too-many-branches",
   "too-many-locals",
   "too-many-statements"
 ]
