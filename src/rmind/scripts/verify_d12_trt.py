@@ -20,7 +20,13 @@ from typing import Any, cast
 import numpy as np
 import tensorrt as trt
 
-from rmind.components.camera_preprocess import SCOPE, precision_violations
+try:
+    from rmind.scripts.trt_precision import SCOPE, precision_violations
+except ImportError:  # a standalone copy on a device, next to trt_precision.py
+    from trt_precision import (  # ty: ignore[unresolved-import]
+        SCOPE,
+        precision_violations,
+    )
 
 trt_api = cast("Any", trt)
 WARMUP_ITERATIONS = 3
