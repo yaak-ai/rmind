@@ -1,4 +1,11 @@
-"""Build and replay an exported D12 model on its target GPU, without PyTorch."""
+"""Build and replay an exported D12 model on its target GPU, without PyTorch.
+
+Engines are strongly typed by default: every layer keeps the ONNX graph's fp32.
+`--precision fp16` builds weakly typed with fp16 allowed, the reduced-precision
+option for a model that tolerates it; in-graph camera preprocessing is then pinned
+to fp32 (`preprocess/*` layers). Either way an export with in-graph preprocessing
+fails here if the engine inspector shows any preprocessing layer below fp32.
+"""
 
 import argparse
 import ctypes
@@ -12,6 +19,14 @@ from typing import Any, cast
 
 import numpy as np
 import tensorrt as trt
+
+try:
+    from rmind.scripts.trt_precision import SCOPE, precision_violations
+except ImportError:  # a standalone copy on a device, next to trt_precision.py
+    from trt_precision import (  # ty: ignore[unresolved-import]
+        SCOPE,
+        precision_violations,
+    )
 
 trt_api = cast("Any", trt)
 WARMUP_ITERATIONS = 3
@@ -61,6 +76,26 @@ class Cuda:
         self.check(self.library.cudaStreamDestroy(self.stream))
 
 
+TRT_DTYPES = {"float32": trt_api.float32, "uint8": trt_api.uint8}
+
+
+def pin_preprocess(network: Any) -> int:
+    """Force every float layer under the `preprocess` scope to fp32."""
+    pinned = 0
+    for index in range(network.num_layers):
+        layer = network.get_layer(index)
+        if not layer.name.startswith(f"{SCOPE}/"):
+            continue
+        outputs = [layer.get_output(j) for j in range(layer.num_outputs)]
+        if any(t.dtype not in {trt_api.float32, trt_api.float16} for t in outputs):
+            continue
+        layer.precision = trt_api.float32
+        for j in range(layer.num_outputs):
+            layer.set_output_type(j, trt_api.float32)
+        pinned += 1
+    return pinned
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path, required=True)
@@ -68,6 +103,13 @@ def main() -> None:
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--reuse-engine", action="store_true")
     parser.add_argument("--tolerance", type=float, default=1e-3)
+    parser.add_argument("--precision", choices=["fp32", "fp16"], default="fp32")
+    parser.add_argument(
+        "--no-pin",
+        action="store_true",
+        help="fp16 without pinning preprocessing (to see the check fail)",
+    )
+    parser.add_argument("--optimization-level", type=int, default=None)
     arguments = parser.parse_args()
     if not np.isfinite(arguments.tolerance) or arguments.tolerance <= 0:
         msg = "invalid parity tolerance"
@@ -81,7 +123,18 @@ def main() -> None:
     build_seconds = None
     if not arguments.reuse_engine:
         builder = trt_api.Builder(logger)
-        flags = 1 << int(trt_api.NetworkDefinitionCreationFlag.STRONGLY_TYPED)
+        strongly_typed = arguments.precision == "fp32"
+        if not strongly_typed and not hasattr(trt_api.BuilderFlag, "FP16"):
+            msg = (
+                f"TensorRT {trt.__version__} builds strongly typed only: "
+                "reduced precision must come from the ONNX graph's own types"
+            )
+            raise RuntimeError(msg)
+        flags = (
+            1 << int(trt_api.NetworkDefinitionCreationFlag.STRONGLY_TYPED)
+            if strongly_typed
+            else 0
+        )
         network = builder.create_network(flags)
         onnx_parser = trt_api.OnnxParser(network, logger)
         if not onnx_parser.parse_from_file(str(root / manifest["onnx"])):
@@ -91,6 +144,16 @@ def main() -> None:
             )
             raise RuntimeError(msg)
         config = builder.create_builder_config()
+        config.profiling_verbosity = trt_api.ProfilingVerbosity.DETAILED
+        if arguments.optimization_level is not None:
+            config.builder_optimization_level = arguments.optimization_level
+        if not strongly_typed:
+            config.clear_flag(trt_api.BuilderFlag.TF32)
+            config.set_flag(trt_api.BuilderFlag.FP16)
+            if not arguments.no_pin:
+                pinned = pin_preprocess(network)
+                config.set_flag(trt_api.BuilderFlag.OBEY_PRECISION_CONSTRAINTS)
+                logger.log(trt_api.Logger.INFO, "pinned %s layers to fp32", pinned)
         config.clear_flag(trt_api.BuilderFlag.TF32)
         config.set_memory_pool_limit(trt_api.MemoryPoolType.WORKSPACE, 2 << 30)
         started = time.monotonic()
@@ -106,6 +169,14 @@ def main() -> None:
     if engine is None:
         msg = "TensorRT deserialization failed"
         raise RuntimeError(msg)
+    preprocess = manifest["image"].get("preprocess")
+    violations: list[str] = []
+    if preprocess is not None:
+        inspector = engine.create_engine_inspector()
+        information = json.loads(
+            inspector.get_engine_information(trt_api.LayerInformationFormat.JSON)
+        )
+        violations = precision_violations(information)
     context = engine.create_execution_context()
     cuda = Cuda()
     try:
@@ -126,14 +197,15 @@ def main() -> None:
         ]:
             for fixture in manifest["fixture"][section]:
                 name = fixture["name"]
+                dtype = np.dtype(fixture.get("dtype", "float32"))
                 if (
                     tuple(engine.get_tensor_shape(name)) != tuple(fixture["shape"])
-                    or engine.get_tensor_dtype(name) != trt_api.float32
+                    or engine.get_tensor_dtype(name) != TRT_DTYPES[dtype.name]
                     or engine.get_tensor_mode(name) != mode
                 ):
                     msg = "engine shape/dtype/mode mismatch: " + name
                     raise ValueError(msg)
-                values = np.fromfile(root / fixture["file"], dtype=np.float32)
+                values = np.fromfile(root / fixture["file"], dtype=dtype)
                 if (
                     values.size != np.prod(fixture["shape"])
                     or not np.isfinite(values).all()
@@ -173,9 +245,13 @@ def main() -> None:
                 msg = "non-finite output: " + fixture["name"]
                 raise ValueError(msg)
             errors[fixture["name"]] = float(np.max(np.abs(actual - reference)))
-        passed = max(errors.values()) <= arguments.tolerance
+        passed = max(errors.values()) <= arguments.tolerance and not violations
         report = {
             "passed": passed,
+            "precision": arguments.precision,
+            "preprocess": None
+            if preprocess is None
+            else {"name": preprocess["name"], "precision_violations": violations},
             "tensorrt": trt.__version__,
             "host": platform.node(),
             "platform": platform.platform(),
@@ -192,6 +268,9 @@ def main() -> None:
         }
         arguments.report.write_text(json.dumps(report, indent=2) + "\n")
         sys.stdout.write(json.dumps(report, indent=2) + "\n")
+        if violations:
+            msg = f"{len(violations)} {SCOPE} layers run below fp32: {violations[:3]}"
+            raise RuntimeError(msg)
         if not passed:
             msg = "TensorRT parity failed"
             raise RuntimeError(msg)

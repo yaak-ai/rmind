@@ -1,0 +1,16 @@
+# @package _global_
+# The truck's D12 camera chain (coppernic cu-infer legacy kernels), as one module:
+# NV12 1920x1080 -> BT.709 limited RGB -> bilinear 576x324 -> bilinear 256x144,
+# rounded to u8 after each step. Makes the `256x144_kit` training frames bit for bit
+# and runs inside the serving engine (export_d12_fm --camera-preprocess).
+camera_preprocess:
+  _target_: rmind.components.camera_preprocess.CameraPreprocess
+  name: d12_v1
+  ops:
+    - _target_: rmind.components.camera_preprocess.Nv12ToRgb
+    - _target_: rmind.components.camera_preprocess.ResizeBilinear
+      size: [576, 324]
+    - _target_: rmind.components.camera_preprocess.RoundU8
+    - _target_: rmind.components.camera_preprocess.ResizeBilinear
+      size: [256, 144]
+    - _target_: rmind.components.camera_preprocess.RoundU8
