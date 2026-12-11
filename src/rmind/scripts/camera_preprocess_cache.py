@@ -38,6 +38,9 @@ from torch import nn
 
 from rmind.components.camera_preprocess import CameraPreprocess, load_preprocess
 
+# ffmpeg binary (env RMIND_FFMPEG): NVDEC (`--hwaccel cuda`) needs a build that
+# loads the system libcuda
+FFMPEG = os.environ.get("RMIND_FFMPEG", "ffmpeg")
 CAMERAS = ("cam_fork", "cam_left_forward", "cam_right_forward")
 Backend = Callable[[npt.NDArray[np.uint8]], npt.NDArray[np.uint8]]
 
@@ -175,7 +178,7 @@ def decode(
     Raises:
         RuntimeError: If ffmpeg fails or emits a partial frame.
     """
-    command = ["ffmpeg", "-v", "error"]
+    command = [FFMPEG, "-v", "error"]
     if hwaccel:
         command += ["-hwaccel", hwaccel]
     command += ["-i", str(video), "-fps_mode", "passthrough"]
