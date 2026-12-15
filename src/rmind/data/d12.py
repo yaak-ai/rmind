@@ -524,6 +524,7 @@ def episodes(
     horizon: int = 1,
     action_step: int | None = None,
     require_contiguous: bool = False,
+    frame_repeat: int = 1,
 ) -> pl.DataFrame:
     """Sliding windows over a positioned row table, on the RAW frame grid.
 
@@ -541,6 +542,13 @@ def episodes(
 
     List-valued columns (the `POSITIONS` 2-vectors, `goal`) window to
     `Array(f32, (n, width))`; `input_id` is carried through from the row builder.
+
+    `frame_repeat > 1` keeps only clips whose every history row shows a freshly
+    rendered frame: a sim job rendered at 10Hz repeats each picture onto the ~30Hz
+    grid (`sim_session_to_job --frame-hz-out`, picture i -> frame_idx i*repeat ..
+    i*repeat+repeat-1), and the other clips would see frames 33-67 ms stale, which
+    the closed loop never does - it observes on arriving frames. Harmless on jobs
+    that were not repeated: it only thins their clips.
 
     Raises:
         ValueError: if the job is too short for one episode.
@@ -566,6 +574,12 @@ def episodes(
         ]
         if not len(starts):
             message = "no contiguous action windows remain"
+            raise ValueError(message)
+    if frame_repeat > 1:
+        fresh = table[f"{cameras[0]}/frame_idx"].to_numpy() % frame_repeat == 0
+        starts = starts[fresh[starts[:, None] + step * np.arange(episode_length)].all(axis=1)]
+        if not len(starts):
+            message = "no clips on fresh frames remain"
             raise ValueError(message)
     input_id = table["input_id"][0]  # constant within a job
 
@@ -727,6 +741,7 @@ class D12EpisodeWindower:
         horizon: int = 1,
         action_step: int | None = None,
         require_contiguous: bool = False,
+        frame_repeat: int = 1,
     ) -> None:
         self._cameras = cameras
         self._episode_length = episode_length
@@ -735,6 +750,7 @@ class D12EpisodeWindower:
         self._horizon = horizon
         self._action_step = action_step
         self._require_contiguous = require_contiguous
+        self._frame_repeat = frame_repeat
 
     @validate_call
     def __call__(self, *, frames: InstanceOf[pl.DataFrame]) -> pl.DataFrame:
@@ -747,6 +763,7 @@ class D12EpisodeWindower:
             horizon=self._horizon,
             action_step=self._action_step,
             require_contiguous=self._require_contiguous,
+            frame_repeat=self._frame_repeat,
         )
         logger.info("windowed d12 episodes", episodes=len(samples))
 

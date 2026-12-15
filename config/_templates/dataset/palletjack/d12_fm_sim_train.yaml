@@ -1,0 +1,8 @@
+#! Training jobs of a simulated (or mixed sim + real) D12 dataset: the same dataset() as the real one, its jobs from
+#! the data values d12_sim.train_jobs, e.g.
+#!   ytt --file config/_templates --output-files config --output yaml --ignore-unknown-comments --strict \
+#!       --data-values-file sim_jobs.yaml
+#! with `paths.d12` set to a directory of symlinks to the job directories (prepare_d12_fm.py --data-root).
+#@ load("@ytt:data", "data")
+#@ load("d12.lib.yml", "dataset")
+--- #@ dataset(data.values.d12_sim.train_jobs, "${episode_stride}")

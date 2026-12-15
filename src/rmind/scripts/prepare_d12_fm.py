@@ -23,6 +23,16 @@ def main() -> None:
         "--camera-layout", choices=("forward", "backward", "fork"), default="forward"
     )
     parser.add_argument("--data-root", type=Path)
+    parser.add_argument(
+        "--datamodule",
+        help="e.g. palletjack/d12_fm_sim (simulated jobs; default: the layout's real one)",
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=16,
+        help="jobs inspected at once (threads; the readers run in native code)",
+    )
     arguments = parser.parse_args()
     arguments.output.mkdir(parents=True, exist_ok=True)
     config_dir = Path(__file__).resolve().parents[3] / "config"
@@ -35,6 +45,11 @@ def main() -> None:
                 "action_mean=[0,0,0]",
                 "action_std=[1,1,1]",
                 *dataset_overrides(arguments.camera_layout),
+                *(
+                    [f"datamodule={arguments.datamodule}"]
+                    if arguments.datamodule
+                    else []
+                ),
             ],
         )
     configure_cameras(config, arguments.camera_layout)
@@ -92,7 +107,7 @@ def main() -> None:
             }
             return audit, actions
 
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        with ThreadPoolExecutor(max_workers=arguments.workers) as pool:
             for audit, actions in pool.map(inspect_job, jobs):
                 manifest["jobs"].append(audit)
                 if split == "train":
@@ -108,6 +123,8 @@ def main() -> None:
     manifest["camera_layout"] = arguments.camera_layout
     manifest["cameras"] = list(config.cameras)
     manifest["data_root"] = str(config.paths.d12)
+    if arguments.datamodule:
+        manifest["datamodule"] = arguments.datamodule
     manifest["action_hz"] = 30
     manifest["observation_hz"] = 5
     (arguments.output / "audit.json").write_text(json.dumps(manifest, indent=2) + "\n")

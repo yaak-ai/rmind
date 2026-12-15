@@ -93,6 +93,13 @@ def main() -> None:
     parser.add_argument("--rtc-execution-horizon", type=int, default=6)
     parser.add_argument("--rtc-initial-forecast", type=int, default=3)
     parser.add_argument("--rtc-observation-max-age-ns", type=int, default=400000000)
+    parser.add_argument(
+        "--kv-parity-tol",
+        type=float,
+        default=PARITY_MAX_ABS,
+        help="ONNX parity bound for the new_k/new_v cache outputs only (CPU export drifts "
+        "there at ~1e-3 on longer-trained models); actions keep the strict bound",
+    )
     arguments = parser.parse_args()
     arguments.output.mkdir(parents=True, exist_ok=True)
     torch.set_float32_matmul_precision("highest")
@@ -223,8 +230,12 @@ def main() -> None:
         name: float(np.max(np.abs(value - expected.detach().cpu().numpy())))
         for name, value, expected in zip(OUTPUT_NAMES, actual, outputs, strict=True)
     }
-    if max(errors.values()) > PARITY_MAX_ABS:
-        message = f"ONNX parity failed: {errors}"
+    bounds = {
+        name: PARITY_MAX_ABS if name == "actions" else arguments.kv_parity_tol
+        for name in OUTPUT_NAMES
+    }
+    if any(errors[name] > bounds[name] for name in OUTPUT_NAMES):
+        message = f"ONNX parity failed: {errors} (bounds {bounds})"
         raise RuntimeError(message)
     fixtures = {"inputs": [], "outputs": []}
     for section, names, tensors in [

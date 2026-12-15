@@ -174,6 +174,32 @@ def test_config_rejects_wrong_baseline(
         build_config(baseline, baseline / "output")
 
 
+def test_any_split_keeps_own_jobs_and_sets_lr_and_schedule(
+    baseline_config: tuple[Path, DictConfig],
+) -> None:
+    baseline, config = baseline_config
+    config.datamodule.train.dataset.samples.inputs.job_dir = ["sim-a", "sim-b"]
+    config.datamodule.val.dataset.samples.inputs.job_dir = ["val-sim-a"]
+    OmegaConf.save(config, baseline / "resolved.yaml")
+    with pytest.raises(ValueError, match="whole-job split"):
+        build_config(baseline, baseline / "output")
+    steps = 15000
+    built = build_config(
+        baseline, baseline / "output", any_split=True, lr=1e-4, max_steps=steps
+    )
+    assert built.datamodule == config.datamodule
+    assert built.rtc_own_split is True
+    assert built.model.optimizer.lr.hex() == (1e-4).hex()
+    assert built.trainer.max_steps == steps
+    assert built.model.lr_scheduler.scheduler.num_training_steps == steps
+    assert not build_config(baseline_config[0], baseline / "o2", any_split=True).get(
+        "model", {}
+    ).get("lr_scheduler")
+    assert build_config(baseline, baseline / "o3", any_split=True).trainer.max_steps == (
+        config.trainer.max_steps
+    )
+
+
 @pytest.mark.parametrize("layout", sorted(CAMERA_LAYOUTS))
 def test_config_keeps_the_baseline_camera_layout(
     baseline_config: tuple[Path, DictConfig], layout: str
@@ -244,3 +270,30 @@ def test_warmstart_rejects_partial_or_changed_shared_state(failure: str) -> None
         match=r"(Non-head state mismatch|Warmstart tensor shape mismatch|Action normalization changed)",
     ):
         warmstart(model, source)
+
+
+def test_mlp_control_keeps_baseline_head_config(
+    baseline_config: tuple[Path, DictConfig],
+) -> None:
+    baseline, config = baseline_config
+    built = build_config(baseline, baseline / "output", head="mlp", lr=1e-4)
+    assert built.model.fm_head == config.model.fm_head
+    assert "fm_inference_steps" not in built.model
+    assert built.rtc_head == "mlp"
+    assert built.wandb.name.startswith("d12-ctrl-mlp-head-")
+    assert build_config(baseline, baseline / "o2").rtc_head == "rtc"
+    with pytest.raises(ValueError, match="head must be"):
+        build_config(baseline, baseline / "o3", head="other")
+
+
+def test_rtc_head_is_shared_between_fine_tune_and_from_scratch(
+    baseline_config: tuple[Path, DictConfig],
+) -> None:
+    from rmind.scripts.d12_fm_config import RTC_FM_HEAD, RTC_FM_INFERENCE_STEPS
+
+    baseline, _ = baseline_config
+    built = build_config(baseline, baseline / "output")
+    assert OmegaConf.to_container(built.model.fm_head) == RTC_FM_HEAD
+    assert built.model.fm_inference_steps == RTC_FM_INFERENCE_STEPS
+    head = TokenTimeFlowHead(**{k: v for k, v in RTC_FM_HEAD.items() if k != "_target_"})
+    assert head.max_prefix == RTC_FM_HEAD["max_prefix"]

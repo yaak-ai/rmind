@@ -8,6 +8,23 @@ CAMERA_LAYOUTS: dict[str, tuple[str, ...]] = {
     "fork": ("cam_fork",),
 }
 
+# The native token-time RTC flow head (docs/d12_native_rtc.md), shared by the RTC
+# fine-tune launcher (train_d12_rtc) and RTC-from-scratch training (train_d12_fm
+# --fm-head rtc), so both build the identical head.
+RTC_FM_HEAD: dict[str, object] = {
+    "_target_": "rmind.components.rtc_flow_head.TokenTimeFlowHead",
+    "feat_dim": 512,
+    "action_dim": 3,
+    "action_horizon": 50,
+    "channel_dim": 256,
+    "channel_hidden_dim": 512,
+    "token_hidden_dim": 64,
+    "num_layers": 4,
+    "max_prefix": 6,
+    "time_embedding_mode": "native",
+}
+RTC_FM_INFERENCE_STEPS = 5
+
 
 def configure_cameras(config: DictConfig, layout: str) -> None:
     cameras = CAMERA_LAYOUTS[layout]
