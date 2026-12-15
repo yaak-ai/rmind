@@ -6,17 +6,18 @@ experiment's train-time augmentation with parameters drawn once for the whole re
 as a clip's frames share them online. Pictures a 10 Hz render repeats on the ~30 Hz grid
 (`sim_job.json: frame_repeat`) are encoded once.
 
-Files sit under a digest of this module, the encoder (weights and config) and the image
-transform, and are named after the recording's frame stamps and JPEG sizes. Reading every JPEG to hash it
+Files sit under a digest of the encoder (weights and config) and the image transform, and
+are named after the recording's frame stamps and JPEG sizes. Reading every JPEG to hash it
 would cost as much as encoding it.
 """
 
 import hashlib
 import json
 import os
+import resource
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
-from functools import cached_property
+from functools import cache
 from pathlib import Path
 from threading import Lock
 from typing import final, override
@@ -30,6 +31,13 @@ from rbyte.streams.base import StreamSource
 from torch import Tensor
 
 ENCODER_BATCH = 256
+ENCODING_VERSION = 1  # bump when `_Encoder` computes something else
+
+
+@cache
+def _open(path: Path) -> np.ndarray:
+    """One mapping per file for all loader threads: each holds a file descriptor."""
+    return np.load(path, mmap_mode="r")
 
 
 @final
@@ -41,14 +49,10 @@ class PatchSource(StreamSource[int]):
         self._paths = paths
         self._repeat = repeat
 
-    @cached_property
-    def _variants(self) -> list[np.ndarray]:
-        return [np.load(path, mmap_mode="r") for path in self._paths]
-
     @override
     def __getitem__(self, indexes: int | Sequence[int]) -> Tensor:
-        variant = self._variants[int(torch.randint(len(self._variants), ()))]
-        return torch.from_numpy(variant[np.asarray(indexes) // self._repeat])
+        variant = self._paths[int(torch.randint(len(self._paths), ()))]
+        return torch.from_numpy(_open(variant)[np.asarray(indexes) // self._repeat])
 
 
 class _Encoder:
@@ -67,7 +71,7 @@ class _Encoder:
             },
             indent=2,
         )
-        digest = hashlib.sha256(Path(__file__).read_bytes() + description.encode())
+        digest = hashlib.sha256(f"{ENCODING_VERSION}{description}".encode())
         for tensor in self.encoder.state_dict().values():
             digest.update(tensor.cpu().numpy().tobytes())
         self.directory = cache / digest.hexdigest()[:16]
@@ -141,6 +145,8 @@ def cache_patches(
     """Replace the datamodule's camera streams by cached patches, encoding what the
     cache lacks. Training draws one of `1 + augmented` variants per clip and camera,
     validation reads the clean one. Returns the number of encoded images."""
+    _, limit = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (limit, limit))  # a file per mapping
     encoder = _Encoder(config, cache, device)
     with ThreadPoolExecutor(workers) as pool:
         for split, variants in (("train", 1 + augmented), ("val", 1)):
