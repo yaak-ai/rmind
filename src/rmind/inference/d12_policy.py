@@ -99,7 +99,10 @@ class D12Policy:
         dropoff = relative_pose(state["ego"], state["dropoff"])
         batch = {
             "data": {
-                **{name: observations["images"][name].to(device) for name in self.cameras},
+                **{
+                    name: observations["images"][name].to(device)
+                    for name in self.cameras
+                },
                 "speed": state["speed"],
                 "fork_above_300": state["fork_above_300"],
                 "fork_height": (state["fork_height"] / scale)

@@ -84,16 +84,18 @@ import os
 from collections import defaultdict
 from importlib.metadata import version
 from pathlib import Path
-from typing import Final, NamedTuple, final
+from typing import TYPE_CHECKING, Final, NamedTuple, final
 
 import numpy as np
 import polars as pl
 from mcap.reader import make_reader
-from mcap.records import Message, Schema
 from mcap.well_known import MessageEncoding
 from pydantic import InstanceOf, validate_call
 from rbyte.samples.mcap import ProtobufDecoderFactory
 from structlog import get_logger
+
+if TYPE_CHECKING:
+    from mcap.records import Message, Schema
 
 logger = get_logger(__name__)
 
@@ -640,7 +642,9 @@ def episodes(
             raise ValueError(message)
     if frame_repeat > 1:
         fresh = table[f"{cameras[0]}/frame_idx"].to_numpy() % frame_repeat == 0
-        starts = starts[fresh[starts[:, None] + step * np.arange(episode_length)].all(axis=1)]
+        starts = starts[
+            fresh[starts[:, None] + step * np.arange(episode_length)].all(axis=1)
+        ]
         if not len(starts):
             message = "no clips on fresh frames remain"
             raise ValueError(message)

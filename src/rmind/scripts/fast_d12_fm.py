@@ -13,7 +13,7 @@ import json
 import os
 import shutil
 import socket
-import subprocess
+import subprocess  # ruff: ignore[suspicious-subprocess-import]
 import sys
 import time
 from datetime import UTC, datetime

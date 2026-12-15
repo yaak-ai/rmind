@@ -90,7 +90,9 @@ class _Encoder:
         )
         stamps = (job_dir / camera / f"frame_info_{camera}.txt").read_bytes()
         frames = range(0, len(stamps.split()) - 1, repeat)
-        sizes = [os.stat(str(template).format(frame)).st_size for frame in frames]
+        sizes = [
+            Path(str(template).format(frame)).stat().st_size for frame in frames
+        ]
         key = hashlib.sha256(stamps + repr((repeat, sizes)).encode()).hexdigest()[:16]
         paths = [
             self.directory / f"{job}-{camera}-{key}-{variant}.npy"
@@ -100,9 +102,11 @@ class _Encoder:
         if missing:
             images = instantiate(source)[list(frames)]
             for variant in missing:
-                partial = paths[variant].with_suffix(".tmp")
+                partial = paths[variant].with_suffix(f".{os.getpid()}.tmp")
                 with partial.open("wb") as stream:
-                    np.save(stream, self._encode(images, f"{key}-{variant}", variant > 0))
+                    np.save(
+                        stream, self._encode(images, f"{key}-{variant}", variant > 0)
+                    )
                 partial.replace(paths[variant])
         return {"paths": [str(path) for path in paths], "repeat": repeat}
 

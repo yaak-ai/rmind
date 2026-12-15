@@ -214,7 +214,9 @@ def main(argv: list[str] | None = None) -> pl.Trainer | None:
     if arguments.patch_cache:
         started = time.monotonic()
         encoded = cache_patches(
-            config, arguments.patch_cache.resolve(), augmented=arguments.augmented_copies
+            config,
+            arguments.patch_cache.resolve(),
+            augmented=arguments.augmented_copies,
         )
         sys.stdout.write(
             json.dumps({
