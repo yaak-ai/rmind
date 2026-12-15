@@ -8,6 +8,32 @@ CAMERA_LAYOUTS: dict[str, tuple[str, ...]] = {
     "fork": ("cam_fork",),
 }
 
+# `fast_d12_fm --preset`: overrides of `d12_fm` for simulated 10 Hz jobs. Validation
+# windows every 0.5 s (full: every fresh frame). `debug` predicts 6 actions, exactly one
+# 5 Hz inference period. Name -> action horizon, overrides.
+_FAST: tuple[str, ...] = (
+    "lr=3e-4",
+    "+frame_repeat=3",
+    "datamodule.train.batch_size=8",
+    "datamodule.train.num_workers=8",
+    "trainer.accumulate_grad_batches=1",
+    "model.encoder.checkpoint=false",
+)
+_SHORT: tuple[str, ...] = (
+    *_FAST,
+    "lr_warmup_steps=500",
+    "datamodule.val.batch_size=32",
+    "datamodule.val.num_workers=8",
+    "datamodule.val.dataset.samples.pipeline.functions.2.func.stride=15",
+    "trainer.val_check_interval=2000",
+    "trainer.logger.log_model=false",
+)
+PRESETS: dict[str, tuple[int, tuple[str, ...]]] = {
+    "debug": (6, (*_SHORT, "num_layers=2", "lr_total_steps=4000")),
+    "experiment": (50, (*_SHORT, "num_layers=4", "lr_total_steps=15000")),
+    "full": (50, (*_FAST, "lr_total_steps=90000")),
+}
+
 # The native token-time RTC flow head (docs/d12_native_rtc.md), shared by the RTC
 # fine-tune launcher (train_d12_rtc) and RTC-from-scratch training (train_d12_fm
 # --fm-head rtc), so both build the identical head.

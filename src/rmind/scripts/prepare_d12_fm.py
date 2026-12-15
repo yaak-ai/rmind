@@ -15,7 +15,7 @@ from omegaconf import OmegaConf
 from rmind.scripts.d12_fm_config import configure_cameras, dataset_overrides
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--horizon", type=int, default=50)
@@ -33,9 +33,18 @@ def main() -> None:
         default=16,
         help="jobs inspected at once (threads; the readers run in native code)",
     )
-    arguments = parser.parse_args()
+    parser.add_argument(
+        "--config-dir",
+        type=Path,
+        default=Path(__file__).resolve().parents[3] / "config",
+        help="rendered Hydra configuration (default: the repository's)",
+    )
+    parser.add_argument(
+        "--table-cache", type=Path, help="reuse the jobs' row tables from here"
+    )
+    arguments = parser.parse_args(argv)
     arguments.output.mkdir(parents=True, exist_ok=True)
-    config_dir = Path(__file__).resolve().parents[3] / "config"
+    config_dir = arguments.config_dir.resolve()
     with initialize_config_dir(config_dir=str(config_dir), version_base=None):
         config = compose(
             config_name="train",
@@ -55,6 +64,10 @@ def main() -> None:
     configure_cameras(config, arguments.camera_layout)
     if arguments.data_root:
         config.paths.d12 = str(arguments.data_root.resolve())
+    if arguments.table_cache:
+        OmegaConf.update(
+            config, "table_cache", str(arguments.table_cache.resolve()), force_add=True
+        )
     splits = {}
     for split in ("train", "val"):
         dataset = config.datamodule[split].dataset
@@ -88,12 +101,14 @@ def main() -> None:
                 msg = f"nonfinite actions in {job}"
                 raise ValueError(msg)
             for camera in config.cameras:
-                indices = samples[f"{camera}/frame_idx"].to_numpy()
-                for frame_index in np.unique(indices):
-                    image = job / camera / "frames/256x144" / f"{frame_index:06d}.jpg"
-                    if not image.is_file():
-                        msg = f"missing image: {image}"
-                        raise ValueError(msg)
+                directory = job / camera / "frames/256x144"
+                indices = np.unique(samples[f"{camera}/frame_idx"].to_numpy())
+                missing = {f"{index:06d}.jpg" for index in indices} - {
+                    path.name for path in directory.iterdir()
+                }
+                if missing:
+                    msg = f"missing images in {directory}: {sorted(missing)[:5]}"
+                    raise ValueError(msg)
             heights = np.stack(rows["fork_height"].to_list())
             audit = {
                 "job": job.name,
