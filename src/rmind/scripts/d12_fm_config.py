@@ -13,10 +13,11 @@ CAMERA_LAYOUTS: dict[str, tuple[str, ...]] = {
 # `fast_d12_fm --preset`: overrides of `d12_fm` for simulated 10 Hz jobs. Validation
 # windows every 0.5 s (full: every fresh frame). `debug` predicts 6 actions, exactly one
 # 5 Hz inference period. Name -> action horizon, overrides.
+BATCH_SIZE = 8
 _FAST: tuple[str, ...] = (
     "lr=3e-4",
     "+frame_repeat=3",
-    "datamodule.train.batch_size=8",
+    f"datamodule.train.batch_size={BATCH_SIZE}",
     "datamodule.train.num_workers=4",
     "trainer.accumulate_grad_batches=1",
     "model.encoder.checkpoint=false",

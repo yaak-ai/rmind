@@ -260,9 +260,16 @@ def truck_look(job_dir: Path) -> str:
     return look
 
 
-def mast_dead_s(job_dir: Path) -> tuple[float, float] | None:
-    """How long the job's simulated mast waits before it moves up, down from rest; values
-    must not mix in one training set. Jobs before 2026-12-15 do not say: no wait.
+class Mast(NamedTuple):
+    """A job's simulated mast; a training set mixes values only where it declares so."""
+
+    dead_up_s: float = 0.0  # how long it waits before it moves up from rest
+    dead_down_s: float = 0.0
+    speed: float = 1.0  # factor
+
+
+def simulated_mast(job_dir: Path) -> Mast | None:
+    """The mast of a job; those before 2026-12-15 do not say: no wait.
 
     None, valid beside any value, for levels c1 and c2: their only stroke lifts from the
     floor, where the wait is a separate one that did not change.
@@ -271,8 +278,7 @@ def mast_dead_s(job_dir: Path) -> tuple[float, float] | None:
     job = json.loads(path.read_text()) if path.is_file() else {}
     if job.get("result", {}).get("level") in {"c1", "c2"}:
         return None
-    up, down = job.get("mast_dead_s", (0.0, 0.0))
-    return up, down
+    return Mast(*job.get("mast_dead_s", (0.0, 0.0)), job.get("mast_speed", 1.0))
 
 
 def encoded_frame_count(camera_dir: Path, camera: str) -> int:
