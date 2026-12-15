@@ -3,7 +3,9 @@
 import argparse
 import json
 import sys
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor
+from functools import partial
+from multiprocessing import get_context
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +14,59 @@ from hydra import compose, initialize_config_dir
 from hydra.utils import instantiate
 from omegaconf import OmegaConf
 
+from rmind.data.d12 import (
+    MCAP_FILE,
+    D12EpisodeWindower,
+    D12RowTableBuilder,
+    DuckDBStage,
+)
 from rmind.scripts.d12_fm_config import configure_cameras, dataset_overrides
+
+
+ACTION_ORDER = ["traction", "steering", "fork1"]
+
+
+def inspect_job(  # ruff: ignore[too-many-arguments]
+    job: Path,
+    *,
+    split: str,
+    builder: D12RowTableBuilder,
+    positioner: DuckDBStage,
+    windower: D12EpisodeWindower,
+    cameras: tuple[str, ...],
+) -> tuple[dict[str, Any], np.ndarray]:
+    """One job's audit entry and raw actions.
+
+    Raises:
+        ValueError: if its actions or images are unusable.
+    """
+    rows = builder(job_dir=job)
+    samples = windower(frames=positioner(row_table=rows))
+    actions = rows.select(ACTION_ORDER).to_numpy()
+    if not np.isfinite(actions).all():  # a null reads as NaN
+        msg = f"null or nonfinite actions in {job}"
+        raise ValueError(msg)
+    for camera in cameras:
+        directory = job / camera / "frames/256x144"
+        indices = np.unique(samples[f"{camera}/frame_idx"].to_numpy())
+        missing = {f"{index:06d}.jpg" for index in indices} - {
+            path.name for path in directory.iterdir()
+        }
+        if missing:
+            msg = f"missing images in {directory}: {sorted(missing)[:5]}"
+            raise ValueError(msg)
+    heights = np.stack(rows["fork_height"].to_list())
+    audit = {
+        "job": job.name,
+        "split": split,
+        "frames": len(rows),
+        "windows": len(samples),
+        "valid_height_frames": int(heights[:, 2].sum()),
+        "height_fraction": float(heights[:, 2].mean()),
+        "action_shape": list(samples["traction"].to_numpy().shape[1:]),
+        "mcap_bytes": (job / MCAP_FILE).stat().st_size,
+    }
+    return audit, actions
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -31,7 +85,7 @@ def main(argv: list[str] | None = None) -> None:
         "--workers",
         type=int,
         default=16,
-        help="jobs inspected at once (threads; the readers run in native code)",
+        help="jobs inspected at once (processes; parsing an mcap holds the GIL)",
     )
     parser.add_argument(
         "--config-dir",
@@ -75,7 +129,7 @@ def main(argv: list[str] | None = None) -> None:
     if set(splits["train"]) & set(splits["val"]):
         msg = "training and validation jobs overlap"
         raise ValueError(msg)
-    manifest = {"action_order": ["traction", "steering", "fork1"], "jobs": []}
+    manifest: dict[str, Any] = {"action_order": ACTION_ORDER, "jobs": []}
     train_actions = []
     for split, jobs in splits.items():
         stages = config.datamodule[split].dataset.samples.pipeline.functions
@@ -83,47 +137,18 @@ def main(argv: list[str] | None = None) -> None:
             instantiate(stage.func) for stage in stages[:3]
         )
 
-        def inspect_job(
-            job: Path,
-            builder: Any = builder,
-            positioner: Any = positioner,
-            windower: Any = windower,
-            split: str = split,
-        ) -> tuple[dict[str, Any], np.ndarray]:
-            rows = builder(job_dir=job)
-            positioned = positioner(row_table=rows)
-            samples = windower(frames=positioned)
-            if rows.select(manifest["action_order"]).null_count().to_numpy().sum():
-                msg = f"null actions in {job}"
-                raise ValueError(msg)
-            actions = rows.select(manifest["action_order"]).to_numpy()
-            if not np.isfinite(actions).all():
-                msg = f"nonfinite actions in {job}"
-                raise ValueError(msg)
-            for camera in config.cameras:
-                directory = job / camera / "frames/256x144"
-                indices = np.unique(samples[f"{camera}/frame_idx"].to_numpy())
-                missing = {f"{index:06d}.jpg" for index in indices} - {
-                    path.name for path in directory.iterdir()
-                }
-                if missing:
-                    msg = f"missing images in {directory}: {sorted(missing)[:5]}"
-                    raise ValueError(msg)
-            heights = np.stack(rows["fork_height"].to_list())
-            audit = {
-                "job": job.name,
-                "split": split,
-                "frames": len(rows),
-                "windows": len(samples),
-                "valid_height_frames": int(heights[:, 2].sum()),
-                "height_fraction": float(heights[:, 2].mean()),
-                "action_shape": list(samples["traction"].to_numpy().shape[1:]),
-                "mcap_bytes": (job / "data_for_training.mcap").stat().st_size,
-            }
-            return audit, actions
-
-        with ThreadPoolExecutor(max_workers=arguments.workers) as pool:
-            for audit, actions in pool.map(inspect_job, jobs):
+        inspect = partial(
+            inspect_job,
+            split=split,
+            builder=builder,
+            positioner=positioner,
+            windower=windower,
+            cameras=tuple(config.cameras),
+        )
+        with ProcessPoolExecutor(
+            arguments.workers, mp_context=get_context("forkserver")
+        ) as pool:
+            for audit, actions in pool.map(inspect, jobs):
                 manifest["jobs"].append(audit)
                 if split == "train":
                     train_actions.append(actions)
