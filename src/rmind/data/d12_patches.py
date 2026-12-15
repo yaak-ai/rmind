@@ -6,6 +6,9 @@ experiment's train-time augmentation with parameters drawn once for the whole re
 as a clip's frames share them online. Pictures a 10 Hz render repeats on the ~30 Hz grid
 (`sim_job.json: frame_repeat`) are encoded once.
 
+Simulated pictures without the scanned hall, which a simulator short of GPU memory renders
+on white, are refused before they are encoded.
+
 Files sit under a digest of the encoder (weights and config) and the image transform, and
 are named after the recording's frame stamps, JPEG sizes and truck look. Reading every JPEG
 to hash it would cost as much as encoding it.
@@ -34,6 +37,10 @@ from rmind.data.d12 import truck_look
 
 ENCODER_BATCH = 256
 ENCODING_VERSION = 1  # bump when `_Encoder` computes something else
+WHITE = 250  # every channel at least this
+MAX_WHITE_SHARE = (
+    0.5  # of a picture: with the hall at most 0.25, without it at least 0.88
+)
 
 
 @cache
@@ -85,7 +92,11 @@ class _Encoder:
     def paths(
         self, job: str, camera: str, source: DictConfig, variants: int
     ) -> dict[str, object]:
-        """The recording's `PatchSource` arguments, after encoding what is missing."""
+        """The recording's `PatchSource` arguments, after encoding what is missing.
+
+        Raises:
+            ValueError: if a simulated picture lacks the hall.
+        """
         template = Path(source.path)
         job_dir = template.parents[3]
         metadata = job_dir / "sim_job.json"
@@ -106,6 +117,10 @@ class _Encoder:
         missing = [v for v, path in enumerate(paths) if not path.is_file()]
         if missing:
             images = instantiate(source)[list(frames)]
+            white = (images.amin(-1) >= WHITE).float().mean((1, 2)) > MAX_WHITE_SHARE
+            if metadata.is_file() and white.any():
+                msg = f"{job_dir}/{camera}: {int(white.sum())} of {len(white)} pictures lack the hall"
+                raise ValueError(msg)
             for variant in missing:
                 partial = paths[variant].with_suffix(f".{os.getpid()}.tmp")
                 with partial.open("wb") as stream:
