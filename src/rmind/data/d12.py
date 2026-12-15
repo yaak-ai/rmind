@@ -364,8 +364,8 @@ def row_table(
     per_camera: dict[str, pl.DataFrame] = {}
     for camera in cameras:
         camera_dir = job_dir / camera
-        if not (camera_dir / "video.mp4").is_file():
-            msg = f"{camera}: no video.mp4 in {camera_dir}"
+        if not camera_dir.is_dir():
+            msg = f"no {camera} in {job_dir}"
             raise ValueError(msg)
 
         frames = topics[f"cam_{camera.removeprefix('cam_')}/frame"].sort("log_time")
