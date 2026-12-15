@@ -6,8 +6,8 @@ experiment's train-time augmentation with parameters drawn once for the whole re
 as a clip's frames share them online. Pictures a 10 Hz render repeats on the ~30 Hz grid
 (`sim_job.json: frame_repeat`) are encoded once.
 
-Files sit under a digest of the encoder (weights and config) and the image transform, and
-are named after the recording's frame stamps and JPEG sizes. Reading every JPEG to hash it
+Files sit under a digest of this module, the encoder (weights and config) and the image
+transform, and are named after the recording's frame stamps and JPEG sizes. Reading every JPEG to hash it
 would cost as much as encoding it.
 """
 
@@ -67,7 +67,7 @@ class _Encoder:
             },
             indent=2,
         )
-        digest = hashlib.sha256(description.encode())
+        digest = hashlib.sha256(Path(__file__).read_bytes() + description.encode())
         for tensor in self.encoder.state_dict().values():
             digest.update(tensor.cpu().numpy().tobytes())
         self.directory = cache / digest.hexdigest()[:16]
@@ -110,7 +110,12 @@ class _Encoder:
     def _encode(self, images: Tensor, name: str, augment: bool) -> np.ndarray:  # ruff: ignore[boolean-type-hint-positional-argument]
         seed = int.from_bytes(hashlib.sha256(name.encode()).digest()[:8])
         patches = []
-        with self.lock, torch.random.fork_rng(devices=[]):
+        with (
+            self.lock,
+            torch.random.fork_rng(devices=[]),
+            # TF32 in the patch embedding moves the output by up to 1.5 (of 170)
+            torch.backends.cudnn.flags(enabled=True, allow_tf32=False),
+        ):
             self.transform.train(augment)
             for batch in images.split(ENCODER_BATCH):
                 # the same seed draws the same augmentation for every batch
