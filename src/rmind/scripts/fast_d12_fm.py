@@ -74,7 +74,7 @@ def main() -> None:
         "--goal-encoding",
         choices=("none", "pose", "axis"),
         default="axis",
-        help="goal headings: left out, as they are, or as `PalletAxis` features (default)",
+        help="goal headings: left out, as they are, or as `GoalAxis` features (default)",
     )
     parser.add_argument("overrides", nargs="*")
     arguments = parser.parse_args()

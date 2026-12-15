@@ -40,6 +40,7 @@ Observations (model inputs, not targets):
     relative_dropoff_pos  rtls/pose + dropoff.parquet      -> ego frame IN THE CONFIG
     relative_pallet_pose  the same + the pallet / dropoff  (+ their headings, where
     relative_dropoff_pose headings                          known)
+    relative_*_pose_m     the same poses in metres, uncut
 
 The two `relative_*` tokens are the intention (see the constants block). This
 module does NOT compute them: it emits the WORLD-frame ego pose, live pallet
@@ -196,12 +197,14 @@ POSITION_DIM: Final = 2  # (forward, lateral); z/height is `fork_above_300`'s jo
 
 # the ego-frame token columns the config's DuckDB stage produces from the above:
 # [fwd, lat], and the `*_pose` ones [fwd, lat, cos, sin, valid] with the heading
-# relative to the ego's (zeros and valid 0 where it is unknown)
+# relative to the ego's (zeros and valid 0 where it is unknown); `*_pose_m` in metres
 POSITIONS: Final = (
     "relative_ego_pos",
     "relative_dropoff_pos",
     "relative_pallet_pose",
     "relative_dropoff_pose",
+    "relative_pallet_pose_m",
+    "relative_dropoff_pose_m",
 )
 
 # `episodes(setdown_weight=...)`: the raw row clock, and what counts as near a set-down

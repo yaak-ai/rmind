@@ -221,20 +221,23 @@ class GoalVector(Module):
 
 
 @final
-class PalletAxis(Module):
-    """Pallet-symmetric features of an ego-frame pose `[fwd / 10, lat / 10, cos, sin, valid]`.
+class GoalAxis(Module):
+    """Pallet-symmetric features of an ego-frame pose `p = [fwd m, lat m]`, `d = [cos, sin]`,
+    `valid` (`d` = 0 and `valid` = 0 where the heading is unknown). The position comes uncut.
 
     Forks enter a pallet from either end, but its tag, and so the pose, marks one: at the
     same alignment the tag lies 1 m further away and cos, sin flip their sign. This yields
     what both entries share: the vector to the pallet's centre, the one to its long axis
-    (the lateral error, once aligned) and the doubled angle. Both vectors come once per
-    scale (1 / m), clamped to [-1, 1]: the coarse ones reach the far end of the approach,
-    the fine ones resolve its last centimetres.
+    (the lateral error, once aligned) and the doubled angle:
+
+        c = p - tag_offset * d        a = c - (c . d) * d
+        [tanh(s * c), tanh(s * a)] per scale s (1 / m), d0^2 - d1^2, 2 * d0 * d1, valid
+
+    The coarse scales reach the far end of the approach, the fine ones resolve its last
+    centimetres.
     """
 
-    def __init__(
-        self, *, tag_offset: float, scales: tuple[float, ...] = (0.1, 1.0)
-    ) -> None:
+    def __init__(self, *, tag_offset: float, scales: tuple[float, ...]) -> None:
         super().__init__()
         self.tag_offset = tag_offset
         self.scales = scales
@@ -242,13 +245,13 @@ class PalletAxis(Module):
     @override
     def forward(self, pose: Tensor) -> Tensor:
         direction, valid = pose[..., 2:4], pose[..., 4:]
-        centre = pose[..., :2] * 10 - self.tag_offset * direction
+        centre = pose[..., :2] - self.tag_offset * direction
         along = (centre * direction).sum(dim=-1, keepdim=True) * direction
         vectors = torch.cat([centre, centre - along], dim=-1)
         cos, sin = direction.split(1, dim=-1)
         return torch.cat(
             [
-                *((scale * vectors).clamp(-1, 1) for scale in self.scales),
+                *((scale * vectors).tanh() for scale in self.scales),
                 cos.square() - sin.square(),
                 2 * cos * sin,
                 valid,
