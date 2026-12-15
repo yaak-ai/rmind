@@ -7,7 +7,7 @@ as a clip's frames share them online. Pictures a 10 Hz render repeats on the ~30
 (`sim_job.json: frame_repeat`) are encoded once.
 
 Files sit under a digest of the encoder (weights and config) and the image transform, and
-are named after the recording's frame stamps and JPEG sizes. Reading every JPEG to hash it
+are named after the recording's frame stamps, JPEG sizes and truck look. Reading every JPEG to hash it
 would cost as much as encoding it.
 """
 
@@ -29,6 +29,8 @@ from omegaconf import DictConfig, OmegaConf
 from pydantic import validate_call
 from rbyte.streams.base import StreamSource
 from torch import Tensor
+
+from rmind.data.d12 import truck_look
 
 ENCODER_BATCH = 256
 ENCODING_VERSION = 1  # bump when `_Encoder` computes something else
@@ -97,7 +99,8 @@ class _Encoder:
         sizes = [
             Path(str(template).format(frame)).stat().st_size for frame in frames
         ]
-        key = hashlib.sha256(stamps + repr((repeat, sizes)).encode()).hexdigest()[:16]
+        content = repr((truck_look(job_dir), repeat, sizes)).encode()
+        key = hashlib.sha256(stamps + content).hexdigest()[:16]
         paths = [
             self.directory / f"{job}-{camera}-{key}-{variant}.npy"
             for variant in range(variants)

@@ -19,6 +19,7 @@ from rmind.data.d12 import (
     D12EpisodeWindower,
     D12RowTableBuilder,
     DuckDBStage,
+    truck_look,
 )
 from rmind.scripts.d12_fm_config import configure_cameras, dataset_overrides
 
@@ -128,7 +129,15 @@ def main(argv: list[str] | None = None) -> None:
     if set(splits["train"]) & set(splits["val"]):
         msg = "training and validation jobs overlap"
         raise ValueError(msg)
-    manifest: dict[str, Any] = {"action_order": ACTION_ORDER, "jobs": []}
+    looks = {truck_look(job) for jobs in splits.values() for job in jobs}
+    if len(looks) > 1:
+        msg = f"the jobs' images differ in how the truck looks: {sorted(looks)}"
+        raise ValueError(msg)
+    manifest: dict[str, Any] = {
+        "action_order": ACTION_ORDER,
+        "truck_look": looks.pop(),
+        "jobs": [],
+    }
     train_actions = []
     for split, jobs in splits.items():
         stages = config.datamodule[split].dataset.samples.pipeline.functions

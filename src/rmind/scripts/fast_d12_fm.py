@@ -133,7 +133,9 @@ def main() -> None:
         *arguments.overrides,
     ])
     timer = next(c for c in trainer.callbacks if isinstance(c, Timer))
+    audit = json.loads((output / "audit.json").read_text())
     meta |= {
+        "truck_look": audit["truck_look"],
         "wandb": json.loads((output / "run.json").read_text())["url"],
         "steps": trainer.global_step,
         "validation": {

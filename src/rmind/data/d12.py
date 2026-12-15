@@ -80,6 +80,7 @@ away.
 """
 
 import hashlib
+import json
 import os
 from collections import defaultdict
 from importlib.metadata import version
@@ -208,6 +209,10 @@ RAW_HZ: Final = 30
 SETDOWN_LEVER: Final = 0.2  # fork1 below -this: lowering
 SETDOWN_MARGIN_S: Final = 2.0
 
+# what the cameras see of the simulated truck: `sim_job.json: truck` (none, real, ...), or
+# by name prefix for the jobs converted before it was recorded
+TRUCK_LOOKS: Final = {"v2f10": "none", "dg5": "none", "dg6": "none", "v2b": "mesh"}
+
 # optional: the same intention plus `fork_above_300` as ONE per-frame vector, for a
 # model that fuses a goal into every patch (`PatchPolicy`) instead of taking
 # separate tokens; the dataset config builds it when the experiment wants it
@@ -226,6 +231,24 @@ def resolve_signal(name: str, traction_source: str) -> Signal:
     topic, field = TRACTION_SOURCES[traction_source]
 
     return signal._replace(topic=topic, field=field)
+
+
+def truck_look(job_dir: Path) -> str:
+    """How the truck looks in a job's images; looks must not mix in one training set.
+
+    Raises:
+        ValueError: if a simulated job does not say.
+    """
+    path = job_dir / "sim_job.json"
+    if not path.is_file():
+        return "recorded"
+    look = json.loads(path.read_text()).get(
+        "truck", TRUCK_LOOKS.get(job_dir.name.split("-")[0])
+    )
+    if look is None:
+        msg = f"{path} does not say what the cameras see of the truck (`truck`)"
+        raise ValueError(msg)
+    return look
 
 
 def encoded_frame_count(camera_dir: Path, camera: str) -> int:
