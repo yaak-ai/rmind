@@ -431,32 +431,36 @@ class PatchPolicyContinuous(pl.LightningModule, LoadableFromArtifact):
         # scalars first so the frame block ends on a patch token (the readout)
         return torch.cat([speed_token, *state_tokens, patches], dim=-2)
 
-    def _patches(self, batch: Any, inputs: Any) -> Tensor:
-        """The batch's patches `(b, t, cam, p, d_img)`: those the dataset read from a
-        cache (`data/<camera>_patches`, `rmind.data.d12_patches`), else the images'.
+    def _inputs(self, batch: Any) -> Any:
+        """The transformed batch, with `patches` `(b, t, cam, p, d_img)` where the dataset
+        read them from a cache (`data/<camera>_patches`, `rmind.data.d12_patches`).
         """
-        # one entry per configured camera, stacked on a dedicated axis so the
-        # frames stay aligned frame-for-frame across cameras
-        cached = [
+        inputs = self.input_transform(batch)
+        patches = [
             key_get_default(
                 batch, (MappingKey("data"), MappingKey(f"{camera}_patches")), None
             )
             for camera in self.cameras
         ]
-        if all(patches is not None for patches in cached):
-            return torch.stack(cached, dim=2).float()
+        if all(camera is not None for camera in patches):
+            inputs["patches"] = torch.stack(patches, dim=2).float()
 
-        return self._encode_images(
-            torch.stack(
-                [self._get(inputs, ("image", camera)) for camera in self.cameras],
-                dim=2,
-            )  # (b, t, cam, c, h, w)
-        )
+        return inputs
 
-    def _features(self, batch: Any, inputs: Any) -> Tensor:
-        """Per-frame readout features `(b, t, d)` of a batch and its transform."""
+    def _features(self, inputs: Any) -> Tensor:
+        """Per-frame readout features `(b, t, d)` of a transformed batch."""
+        patches = inputs.get("patches")
+        if patches is None:
+            # one entry per configured camera, stacked on a dedicated axis so the
+            # frames stay aligned frame-for-frame across cameras
+            patches = self._encode_images(
+                torch.stack(
+                    [self._get(inputs, ("image", camera)) for camera in self.cameras],
+                    dim=2,
+                )  # (b, t, cam, c, h, w)
+            )
         tokens = self._patch_tokens(
-            self._patches(batch, inputs),
+            patches,
             self._get(inputs, self.speed),
             {name: self._get(inputs, path) for name, path in self.observations.items()},
         )
@@ -471,7 +475,7 @@ class PatchPolicyContinuous(pl.LightningModule, LoadableFromArtifact):
 
     def features(self, batch: Any) -> Tensor:
         """Return full-window readout features for export validation."""
-        return self._features(batch, self.input_transform(batch))
+        return self._features(self._inputs(batch))
 
     def _heads(self, features: Tensor) -> Any:
         """Per-actuation `(mean, log-variance)` on a trailing axis of 2.
@@ -515,8 +519,8 @@ class PatchPolicyContinuous(pl.LightningModule, LoadableFromArtifact):
     def _step(self, batch: Any, prefix: str) -> STEP_OUTPUT:
         if self.fm_head is not None:
             return self._fm_step(batch, prefix)
-        inputs = self.input_transform(batch)
-        features = self._features(batch, inputs)
+        inputs = self._inputs(batch)
+        features = self._features(inputs)
         logits = self._heads(features)
 
         # every frame is a readout, so targets keep their full time axis
@@ -629,8 +633,8 @@ class PatchPolicyContinuous(pl.LightningModule, LoadableFromArtifact):
         if self.fm_head is None:
             message = "flow head is not configured"
             raise ValueError(message)
-        inputs = self.input_transform(batch)
-        features = self._features(batch, inputs)
+        inputs = self._inputs(batch)
+        features = self._features(inputs)
         target = torch.stack(
             [
                 self._get(inputs, self.targets[modality][name])

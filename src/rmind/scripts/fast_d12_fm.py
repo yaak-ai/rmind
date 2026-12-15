@@ -37,8 +37,8 @@ def render_config(values: Path, output: Path) -> None:
         ignore=shutil.ignore_patterns("_templates"),
         dirs_exist_ok=True,
     )
-    subprocess.run(
-        [
+    subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true]
+        [  # ruff: ignore[start-process-with-partial-path]
             "ytt",
             f"--file={SOURCE / 'config/_templates'}",
             f"--output-files={output}",
@@ -53,7 +53,8 @@ def render_config(values: Path, output: Path) -> None:
 
 
 def git(*arguments: str) -> str:
-    return subprocess.check_output(["git", *arguments], cwd=SOURCE, text=True).strip()
+    command = ["git", *arguments]
+    return subprocess.check_output(command, cwd=SOURCE, text=True).strip()  # ruff: ignore[subprocess-without-shell-equals-true]
 
 
 def main() -> None:
