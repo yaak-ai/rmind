@@ -1,6 +1,6 @@
 from collections.abc import Callable, Mapping
 from functools import partial
-from typing import Any, final, override
+from typing import Any, ClassVar, final, override
 
 import torch
 from pydantic import InstanceOf, validate_call
@@ -218,6 +218,42 @@ class GoalVector(Module):
     @override
     def forward(self, x: Tensor) -> Tensor:
         return self.encode(x)
+
+
+@final
+class PalletAxis(Module):
+    """Pallet-symmetric features of an ego-frame pose `[fwd / 10, lat / 10, cos, sin, valid]`.
+
+    Forks enter a pallet from either end, but its tag, and so the pose, marks one: at the
+    same alignment the tag lies 1 m further away and cos, sin flip their sign. This yields
+    what both entries share: the vector to the pallet's centre, the one to its long axis
+    (the lateral error, once aligned) and the doubled angle. Both vectors come in units of
+    10 m and, clamped, of 1 m, where the last centimetres are resolvable.
+    """
+
+    out_features: ClassVar[int] = 11
+
+    def __init__(self, *, tag_offset: float) -> None:
+        super().__init__()
+        self.tag_offset = tag_offset
+
+    @override
+    def forward(self, pose: Tensor) -> Tensor:
+        direction, valid = pose[..., 2:4], pose[..., 4:]
+        centre = pose[..., :2] * 10 - self.tag_offset * direction
+        along = (centre * direction).sum(dim=-1, keepdim=True) * direction
+        vectors = torch.cat([centre, centre - along], dim=-1)
+        cos, sin = direction.split(1, dim=-1)
+        return torch.cat(
+            [
+                vectors / 10,
+                vectors.clamp(-1, 1),
+                cos.square() - sin.square(),
+                2 * cos * sin,
+                valid,
+            ],
+            dim=-1,
+        )
 
 
 @final

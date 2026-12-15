@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import time
 from pathlib import Path
 from typing import Any, cast
 
@@ -16,6 +17,7 @@ from hydra import compose, initialize_config_dir
 from hydra.utils import instantiate
 from omegaconf import OmegaConf
 
+from rmind.data.d12_patches import cache_patches
 from rmind.models.patch_policy_continuous import PatchPolicyContinuous
 from rmind.scripts.d12_fm_config import (
     RTC_FM_HEAD,
@@ -27,7 +29,7 @@ from rmind.scripts.d12_fm_config import (
 from rmind.scripts.train import _train
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> pl.Trainer | None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-dir", type=Path, required=True)
     parser.add_argument("--smoke", action="store_true")
@@ -51,11 +53,36 @@ def main() -> None:
         help="goal tokens with the pallet's and the dropoff's heading (relative_*_pose)",
     )
     parser.add_argument(
+        "--goal-encoding",
+        choices=("pose", "axis"),
+        default="pose",
+        help="with --goal-heading: the pose as it is, or `PalletAxis` features of it",
+    )
+    parser.add_argument(
+        "--config-dir",
+        type=Path,
+        help="rendered Hydra configuration (default: the repository's)",
+    )
+    parser.add_argument(
+        "--table-cache", type=Path, help="reuse the jobs' row tables from here"
+    )
+    parser.add_argument(
+        "--patch-cache",
+        type=Path,
+        help="train on the frozen encoder's cached patches (encoded here if missing)",
+    )
+    parser.add_argument(
+        "--augmented-copies",
+        type=int,
+        default=0,
+        help="with --patch-cache: fixed augmented variants beside the clean one",
+    )
+    parser.add_argument(
         "overrides",
         nargs="*",
         help="extra Hydra overrides, e.g. trainer.max_epochs=40 (after the audited ones)",
     )
-    arguments = parser.parse_args()
+    arguments = parser.parse_args(argv)
     directory = arguments.run_dir.resolve()
     source = Path(__file__).resolve().parents[3]
     statistics = OmegaConf.load(directory / "action_stats.yaml")
@@ -66,7 +93,8 @@ def main() -> None:
     if (layout == "backward") != (audit.get("camera_layout") == "backward"):
         msg = "backward cameras require a matching data audit"
         raise ValueError(msg)
-    with initialize_config_dir(config_dir=str(source / "config"), version_base=None):
+    config_dir = (arguments.config_dir or source / "config").resolve()
+    with initialize_config_dir(config_dir=str(config_dir), version_base=None):
         config = compose(
             config_name="train",
             overrides=[
@@ -85,9 +113,13 @@ def main() -> None:
         )
     configure_cameras(config, layout)
     if arguments.goal_heading:
-        configure_goal_heading(config)
+        configure_goal_heading(config, arguments.goal_encoding)
     if "data_root" in audit:
         config.paths.d12 = audit["data_root"]
+    if arguments.table_cache:
+        OmegaConf.update(
+            config, "table_cache", str(arguments.table_cache.resolve()), force_add=True
+        )
     if arguments.steering_weight <= 0:
         msg = "steering weight must be positive"
         raise ValueError(msg)
@@ -119,6 +151,7 @@ def main() -> None:
         str(directory / "checkpoints"),
         force_add=True,
     )
+    config.trainer.callbacks.append({"_target_": "pytorch_lightning.callbacks.Timer"})
     config.paths.rbyte.cache = str(directory / "rbyte_cache")
     if arguments.resume:
         config.ckpt_path = str(arguments.resume.resolve())
@@ -177,7 +210,21 @@ def main() -> None:
             })
             + "\n"
         )
-        return
+        return None
+    if arguments.patch_cache:
+        started = time.monotonic()
+        encoded = cache_patches(
+            config,
+            arguments.patch_cache.resolve(),
+            augmented=arguments.augmented_copies,
+        )
+        sys.stdout.write(
+            json.dumps({
+                "encoded_images": encoded,
+                "patch_cache_s": round(time.monotonic() - started, 1),
+            })
+            + "\n"
+        )
     OmegaConf.save(config, directory / "resolved.yaml", resolve=True)
     git = shutil.which("git")
     if git is None:
@@ -201,8 +248,9 @@ def main() -> None:
     (directory / "run.json").write_text(
         json.dumps({"id": run.id, "url": run.url}, indent=2) + "\n"
     )
-    _train(config)
+    trainer = _train(config)
     run.finish()
+    return trainer
 
 
 if __name__ == "__main__":

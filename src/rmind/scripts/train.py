@@ -16,7 +16,7 @@ from rmind.utils.precision import auto_precision
 logger = get_logger(__name__)
 
 
-def _train(cfg: DictConfig) -> None:
+def _train(cfg: DictConfig) -> pl.Trainer:
     pl.seed_everything(cfg.seed, workers=True)
     torch.set_float32_matmul_precision(cfg.matmul_precision)
 
@@ -32,9 +32,8 @@ def _train(cfg: DictConfig) -> None:
 
     logger.debug("starting training")
 
-    return trainer.fit(
-        model=model, datamodule=datamodule, ckpt_path=cfg.get("ckpt_path")
-    )
+    trainer.fit(model=model, datamodule=datamodule, ckpt_path=cfg.get("ckpt_path"))
+    return trainer
 
 
 @hydra.main(version_base=None)
@@ -58,7 +57,7 @@ def main(cfg: DictConfig) -> None:
             root=".", include_fn=lambda path: Path(path).resolve() in paths
         )
 
-    return _train(cfg)
+    _train(cfg)
 
 
 if __name__ == "__main__":

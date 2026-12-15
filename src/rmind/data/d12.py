@@ -79,15 +79,24 @@ recorder stamp encoded frames from the capture clock, and this whole problem goe
 away.
 """
 
+import hashlib
+import json
+import os
+from collections import defaultdict
+from importlib.metadata import version
 from pathlib import Path
-from typing import Final, NamedTuple, final
+from typing import TYPE_CHECKING, Final, NamedTuple, final
 
 import numpy as np
 import polars as pl
 from mcap.reader import make_reader
+from mcap.well_known import MessageEncoding
 from pydantic import InstanceOf, validate_call
-from rbyte.samples.mcap import McapReader, ProtobufDecoderFactory
+from rbyte.samples.mcap import ProtobufDecoderFactory
 from structlog import get_logger
+
+if TYPE_CHECKING:
+    from mcap.records import Message, Schema
 
 logger = get_logger(__name__)
 
@@ -200,6 +209,10 @@ RAW_HZ: Final = 30
 SETDOWN_LEVER: Final = 0.2  # fork1 below -this: lowering
 SETDOWN_MARGIN_S: Final = 2.0
 
+# what the cameras see of the simulated truck: `sim_job.json: truck` (none, real, ...), or
+# by name prefix for the jobs converted before it was recorded
+TRUCK_LOOKS: Final = {"v2f10": "none", "dg5": "none", "dg6": "none", "v2b": "mesh"}
+
 # optional: the same intention plus `fork_above_300` as ONE per-frame vector, for a
 # model that fuses a goal into every patch (`PatchPolicy`) instead of taking
 # separate tokens; the dataset config builds it when the experiment wants it
@@ -220,6 +233,24 @@ def resolve_signal(name: str, traction_source: str) -> Signal:
     return signal._replace(topic=topic, field=field)
 
 
+def truck_look(job_dir: Path) -> str:
+    """How the truck looks in a job's images; looks must not mix in one training set.
+
+    Raises:
+        ValueError: if a simulated job does not say.
+    """
+    path = job_dir / "sim_job.json"
+    if not path.is_file():
+        return "recorded"
+    look = json.loads(path.read_text()).get(
+        "truck", TRUCK_LOOKS.get(job_dir.name.split("-")[0])
+    )
+    if look is None:
+        msg = f"{path} does not say what the cameras see of the truck (`truck`)"
+        raise ValueError(msg)
+    return look
+
+
 def encoded_frame_count(camera_dir: Path, camera: str) -> int:
     """Number of encoded frames, from `frame_info` (one stamp per encoded frame)."""
     info = (camera_dir / f"frame_info_{camera}.txt").read_text().split()
@@ -227,16 +258,36 @@ def encoded_frame_count(camera_dir: Path, camera: str) -> int:
     return len(info) - 1  # first token is the "w,h,codec" header
 
 
+def _read_topics(
+    path: Path, fields: dict[str, dict[str, pl.DataType]]
+) -> dict[str, pl.DataFrame]:
+    """What `rbyte.samples.mcap.McapReader` returns, decoding each topic as one batch:
+    its one polars frame per message takes 25-40 s a job and holds the GIL."""
+    messages: defaultdict[str, list[Message]] = defaultdict(list)
+    schemas: dict[str, Schema | None] = {}
+    with path.open("rb") as stream:
+        reader = make_reader(stream, validate_crcs=True)
+        for schema, channel, message in reader.iter_messages(topics=list(fields)):
+            messages[channel.topic].append(message)
+            schemas[channel.topic] = schema
+
+    factory = ProtobufDecoderFactory()
+    return {
+        topic: factory
+        .decoder_for(MessageEncoding.Protobuf, schemas[topic])(  # ty: ignore[call-non-callable]
+            [message.data for message in rows]
+        )
+        .with_columns(log_time=pl.Series([message.log_time for message in rows]))
+        .select(pl.col(name).cast(dtype) for name, dtype in fields[topic].items())
+        for topic, rows in messages.items()
+    }
+
+
 def read_mcap(
     path: Path, cameras: tuple[str, ...], traction_source: str
 ) -> dict[str, pl.DataFrame]:
     """Decode the signal and per-camera frame topics into polars frames."""
-    from rbyte.samples.mcap import (  # ruff: ignore[import-outside-top-level]
-        McapReader,
-        ProtobufDecoderFactory,
-    )
-
-    fields: dict[str, dict[str, pl.DataType | None]] = {
+    fields: dict[str, dict[str, pl.DataType]] = {
         f"cam_{c.removeprefix('cam_')}/frame": {
             "log_time": pl.Datetime("ns"),
             "pts_ns": pl.Int64(),
@@ -267,7 +318,7 @@ def read_mcap(
         "rejected": pl.Boolean(),
     }
 
-    return McapReader(decoder_factories=[ProtobufDecoderFactory], fields=fields)(path)
+    return _read_topics(path, fields)
 
 
 def _pairing_skew(frames: pl.DataFrame, encoded: int) -> float:
@@ -391,18 +442,13 @@ def read_fork_height(job_dir: Path) -> pl.DataFrame | None:
             raise ValueError(message)
         path = sidecars[0]
         topic = "fork/height_retrofit"
-    reader = McapReader(
-        decoder_factories=[ProtobufDecoderFactory],
-        fields={
-            topic: {
-                "log_time": pl.Datetime("ns"),
-                "height_m": pl.Float32(),
-                "sigma_m": pl.Float32(),
-                "valid": pl.Boolean(),
-            }
-        },
-    )
-    return reader(path)[topic].sort("log_time")
+    fields: dict[str, pl.DataType] = {
+        "log_time": pl.Datetime("ns"),
+        "height_m": pl.Float32(),
+        "sigma_m": pl.Float32(),
+        "valid": pl.Boolean(),
+    }
+    return _read_topics(path, {topic: fields})[topic].sort("log_time")
 
 
 def join_fork_height(table: pl.DataFrame, height: pl.DataFrame | None) -> pl.DataFrame:
@@ -619,7 +665,9 @@ def episodes(
             raise ValueError(message)
     if frame_repeat > 1:
         fresh = table[f"{cameras[0]}/frame_idx"].to_numpy() % frame_repeat == 0
-        starts = starts[fresh[starts[:, None] + step * np.arange(episode_length)].all(axis=1)]
+        starts = starts[
+            fresh[starts[:, None] + step * np.arange(episode_length)].all(axis=1)
+        ]
         if not len(starts):
             message = "no clips on fresh frames remain"
             raise ValueError(message)
@@ -688,6 +736,9 @@ class D12RowTableBuilder:
     stage turns them into the ego-frame tokens before `D12EpisodeWindower` windows
     the result. Data-layout parameters (cameras, reference timeline, pairing guard)
     are fixed per dataset and set here.
+
+    `cache` keeps each job's table as a parquet file named after its inputs' content,
+    these parameters and this module's source, so a change to any of them rebuilds it.
     """
 
     @validate_call
@@ -699,6 +750,7 @@ class D12RowTableBuilder:
         traction_source: str = "command",
         max_skew_s: float = 1.0,
         include_fork_height: bool = False,
+        cache: Path | None = None,
     ) -> None:
         if reference not in cameras:
             msg = f"reference {reference!r} not in cameras {cameras}"
@@ -712,9 +764,43 @@ class D12RowTableBuilder:
         self._traction_source = traction_source
         self._max_skew_s = max_skew_s
         self._include_fork_height = include_fork_height
+        self._cache = cache
 
     @validate_call
     def __call__(self, *, job_dir: Path) -> pl.DataFrame:
+        if self._cache is None:
+            return self._build(job_dir)
+
+        path = self._cache / f"{job_dir.name}-{self._key(job_dir)}.parquet"
+        if not path.is_file():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            partial = path.with_suffix(f".{os.getpid()}.tmp")
+            self._build(job_dir).write_parquet(partial)
+            partial.replace(path)
+
+        return pl.read_parquet(path)
+
+    def _key(self, job_dir: Path) -> str:
+        parameters = (
+            version("rbyte"),
+            self._cameras,
+            self._reference,
+            self._traction_source,
+            self._max_skew_s,
+            self._include_fork_height,
+        )
+        digest = hashlib.sha256(repr(parameters).encode())
+        for path in (
+            Path(__file__),
+            job_dir / MCAP_FILE,
+            job_dir / DROPOFF_FILE,
+            *sorted(job_dir.glob("height--*.mcap")),
+            *(job_dir / c / f"frame_info_{c}.txt" for c in self._cameras),
+        ):
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+        return digest.hexdigest()[:16]
+
+    def _build(self, job_dir: Path) -> pl.DataFrame:
         table = row_table(
             job_dir,
             cameras=self._cameras,
