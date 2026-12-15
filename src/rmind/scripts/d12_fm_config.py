@@ -2,6 +2,10 @@
 
 from omegaconf import DictConfig, OmegaConf
 
+from rmind.components.nn import PalletAxis
+
+PALLET_TAG_OFFSET_M = 0.5  # the sim pallet's tag, from its centre along +x
+
 CAMERA_LAYOUTS: dict[str, tuple[str, ...]] = {
     "forward": ("cam_fork", "cam_left_forward", "cam_right_forward"),
     "backward": ("cam_fork", "cam_left_backward", "cam_right_backward"),
@@ -15,7 +19,7 @@ _FAST: tuple[str, ...] = (
     "lr=3e-4",
     "+frame_repeat=3",
     "datamodule.train.batch_size=8",
-    "datamodule.train.num_workers=8",
+    "datamodule.train.num_workers=4",
     "trainer.accumulate_grad_batches=1",
     "model.encoder.checkpoint=false",
 )
@@ -70,16 +74,29 @@ def configure_cameras(config: DictConfig, layout: str) -> None:
         )
 
 
-def configure_goal_heading(config: DictConfig) -> None:
+def configure_goal_heading(config: DictConfig, encoding: str = "pose") -> None:
     """Feed the two goal tokens their `*_pose` columns, [fwd, lat, cos, sin, valid]
     (the pallet's and the dropoff's heading relative to the ego's), under the same
     token and export input names: the export manifest's width (5, not 2) tells
-    inference which ones a model takes."""
+    inference which ones a model takes. `axis` puts `PalletAxis` before the embedding."""
     paths = config.model.input_transform._args_[0].paths.continuous
     paths.relative_ego_pos = ["data", "relative_pallet_pose"]
     paths.relative_dropoff_pos = ["data", "relative_dropoff_pose"]
-    config.relative_position_embedding._args_[0].in_features = 5
-    config.wandb.tags += ["goal_heading"]
+    embedding = config.relative_position_embedding
+    embedding._args_[0].in_features = 5
+    if encoding == "axis":
+        embedding._args_[0].in_features = PalletAxis.out_features
+        embeddings = config.model.observation_embeddings.modules
+        for name, tag_offset in (
+            ("relative_ego_pos", PALLET_TAG_OFFSET_M),
+            ("relative_dropoff_pos", 0.0),  # the goal is the pallet's centre
+        ):
+            axis = {
+                "_target_": "rmind.components.nn.PalletAxis",
+                "tag_offset": tag_offset,
+            }
+            embeddings[name] = {**embedding, "_args_": [axis, *embedding._args_]}
+    config.wandb.tags += ["goal_heading", f"goal_encoding:{encoding}"]
 
 
 def dataset_overrides(layout: str) -> list[str]:

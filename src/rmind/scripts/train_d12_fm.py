@@ -53,6 +53,12 @@ def main(argv: list[str] | None = None) -> pl.Trainer | None:
         help="goal tokens with the pallet's and the dropoff's heading (relative_*_pose)",
     )
     parser.add_argument(
+        "--goal-encoding",
+        choices=("pose", "axis"),
+        default="pose",
+        help="with --goal-heading: the pose as it is, or `PalletAxis` features of it",
+    )
+    parser.add_argument(
         "--config-dir",
         type=Path,
         help="rendered Hydra configuration (default: the repository's)",
@@ -107,7 +113,7 @@ def main(argv: list[str] | None = None) -> pl.Trainer | None:
         )
     configure_cameras(config, layout)
     if arguments.goal_heading:
-        configure_goal_heading(config)
+        configure_goal_heading(config, arguments.goal_encoding)
     if "data_root" in audit:
         config.paths.d12 = audit["data_root"]
     if arguments.table_cache:

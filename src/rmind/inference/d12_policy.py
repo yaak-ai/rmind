@@ -26,12 +26,12 @@ class D12Observations(TypedDict):
     element. Poses are world [x m, y m, yaw rad], a NaN yaw is unknown."""
 
     images: dict[str, Tensor]  # camera -> (b, t, 144, 256, 3) uint8 RGB
-    speed: Tensor  # (b, t) m/s along the forks' heading
+    speed: Tensor  # (b, t) km/h as `lindelot/vehicle_state.speed`, signed like traction
     fork_above_300: Tensor  # (b, t) bool
     fork_height: Tensor  # (b, t, 3) [height m, sigma m, valid]
     ego: Tensor  # (b, t, 3) fork end, yaw toward the forks
     pallet: Tensor  # (b, t, 3) its tag (0.5 m from the centre along +x), yaw of its +x
-    dropoff: Tensor  # (b, t, 3) where the tag shall end up, yaw of the pallet's +x
+    dropoff: Tensor  # (b, t, 3) where the pallet's CENTRE shall end up, yaw of its +x
 
 
 def relative_pose(ego: Tensor, target: Tensor) -> Tensor:
