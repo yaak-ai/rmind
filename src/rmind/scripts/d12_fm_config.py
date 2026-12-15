@@ -2,7 +2,6 @@
 
 from omegaconf import DictConfig, OmegaConf
 
-PALLET_TAG_OFFSET_M = 0.5  # the sim pallet's tag, from its centre along +x
 GOAL_AXIS_SCALES = (0.1, 1.0, 5.0)  # 1 / m
 
 CAMERA_LAYOUTS: dict[str, tuple[str, ...]] = {
@@ -73,32 +72,22 @@ def configure_cameras(config: DictConfig, layout: str) -> None:
         )
 
 
-def configure_goal_heading(config: DictConfig, encoding: str = "pose") -> None:
-    """Feed the two goal tokens poses, [fwd, lat, cos, sin, valid], with the pallet's and
-    the dropoff's heading relative to the ego's. `pose` takes the `*_pose` columns as
-    they are; `axis` the uncut `*_pose_m` ones, through `GoalAxis`. The export names its
-    inputs after the columns, which tells inference what a model takes."""
-    suffix = "pose_m" if encoding == "axis" else "pose"
+def configure_goal_heading(config: DictConfig) -> None:
+    """Feed the two goal tokens the poses of the pallet's centre and of its goal, [fwd m,
+    lat m, cos, sin, valid], through `GoalAxis`. The export names its inputs after the
+    columns, which tells inference what a model takes."""
     paths = config.model.input_transform._args_[0].paths.continuous
-    paths.relative_ego_pos = ["data", f"relative_pallet_{suffix}"]
-    paths.relative_dropoff_pos = ["data", f"relative_dropoff_{suffix}"]
+    paths.relative_ego_pos = ["data", "relative_pallet_centre_pose_m"]
+    paths.relative_dropoff_pos = ["data", "relative_dropoff_pose_m"]
     embedding = config.relative_position_embedding
-    embedding._args_[0].in_features = 5
-    if encoding == "axis":
-        # two vectors per scale, the doubled angle and the validity flag
-        embedding._args_[0].in_features = 4 * len(GOAL_AXIS_SCALES) + 3
-        embeddings = config.model.observation_embeddings.modules
-        for name, tag_offset in (
-            ("relative_ego_pos", PALLET_TAG_OFFSET_M),
-            ("relative_dropoff_pos", 0.0),  # the goal is the pallet's centre
-        ):
-            axis = {
-                "_target_": "rmind.components.nn.GoalAxis",
-                "tag_offset": tag_offset,
-                "scales": list(GOAL_AXIS_SCALES),
-            }
-            embeddings[name] = {**embedding, "_args_": [axis, *embedding._args_]}
-    config.wandb.tags += ["goal_heading", f"goal_encoding:{encoding}"]
+    # two vectors per scale, the doubled angle and the validity flag
+    embedding._args_[0].in_features = 4 * len(GOAL_AXIS_SCALES) + 3
+    axis = {
+        "_target_": "rmind.components.nn.GoalAxis",
+        "scales": list(GOAL_AXIS_SCALES),
+    }
+    embedding._args_ = [axis, *embedding._args_]
+    config.wandb.tags += ["goal_heading", "goal_encoding:axis"]
 
 
 def dataset_overrides(layout: str) -> list[str]:

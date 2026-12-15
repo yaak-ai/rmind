@@ -70,12 +70,6 @@ def main() -> None:
         help="encode (and randomly augment) the images while training",
     )
     parser.add_argument("--augmented-copies", type=int, default=0)
-    parser.add_argument(
-        "--goal-encoding",
-        choices=("none", "pose", "axis"),
-        default="axis",
-        help="goal headings: left out, as they are, or as `GoalAxis` features (default)",
-    )
     parser.add_argument("overrides", nargs="*")
     arguments = parser.parse_args()
     started = time.monotonic()
@@ -96,7 +90,6 @@ def main() -> None:
         "inputs": {"dataset": str(dataset), "jobs": str((dataset / "jobs").resolve())},
         "features": "online" if arguments.online else "cached",
         "augmented_copies": arguments.augmented_copies,
-        "goal_encoding": arguments.goal_encoding,
         "action_horizon": horizon,
     }
 
@@ -112,11 +105,7 @@ def main() -> None:
     prepared = time.monotonic()
     trainer = train_d12_fm.main([
         f"--run-dir={output}",
-        *(
-            []
-            if arguments.goal_encoding == "none"
-            else ["--goal-heading", f"--goal-encoding={arguments.goal_encoding}"]
-        ),
+        "--goal-heading",
         f"--config-dir={config}",
         f"--table-cache={tables}",
         *(
