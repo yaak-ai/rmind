@@ -35,8 +35,8 @@ class D12Observations(TypedDict):
 
 
 def relative_pose(ego: Tensor, target: Tensor) -> Tensor:
-    """[fwd / 10, lat / 10, cos, sin, valid] of world poses `(..., 3)`: the columns
-    `relative_*_pose` of `config/_templates/dataset/palletjack/d12.lib.yml`."""
+    """[fwd m, lat m, cos, sin, valid] of world poses `(..., 3)`: the columns
+    `relative_*_pose_m` of `config/_templates/dataset/palletjack/d12.lib.yml`."""
     x, y, _ = (target - ego).unbind(-1)
     yaw = ego[..., 2]
     position = torch.stack(
@@ -44,12 +44,13 @@ def relative_pose(ego: Tensor, target: Tensor) -> Tensor:
     )
     turn = target[..., 2] - yaw
     heading = torch.stack([turn.cos(), turn.sin(), torch.ones_like(turn)], dim=-1)
+    return torch.cat([position, heading.where(turn.isfinite()[..., None], 0.0)], dim=-1)
+
+
+def scaled(pose: Tensor) -> Tensor:
+    """The columns `relative_*_pose`: the position / 10 m, cut to [-1, 1]."""
     return torch.cat(
-        [
-            (position / GOAL_SCALE_M).clamp(-1, 1),
-            heading.where(turn.isfinite()[..., None], 0.0),
-        ],
-        dim=-1,
+        [(pose[..., :2] / GOAL_SCALE_M).clamp(-1, 1), pose[..., 2:]], dim=-1
     )
 
 
@@ -107,10 +108,12 @@ class D12Policy:
                 "fork_above_300": state["fork_above_300"],
                 "fork_height": (state["fork_height"] / scale)
                 * state["fork_height"][..., 2:],
-                "relative_ego_pos": pallet[..., :2],
-                "relative_dropoff_pos": dropoff[..., :2],
-                "relative_pallet_pose": pallet,
-                "relative_dropoff_pose": dropoff,
+                "relative_ego_pos": scaled(pallet)[..., :2],
+                "relative_dropoff_pos": scaled(dropoff)[..., :2],
+                "relative_pallet_pose": scaled(pallet),
+                "relative_dropoff_pose": scaled(dropoff),
+                "relative_pallet_pose_m": pallet,
+                "relative_dropoff_pose_m": dropoff,
             }
         }
         features = self.model.features(batch)[:, -1]

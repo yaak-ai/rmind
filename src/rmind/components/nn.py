@@ -1,6 +1,6 @@
 from collections.abc import Callable, Mapping
 from functools import partial
-from typing import Any, ClassVar, final, override
+from typing import Any, final, override
 
 import torch
 from pydantic import InstanceOf, validate_call
@@ -221,33 +221,37 @@ class GoalVector(Module):
 
 
 @final
-class PalletAxis(Module):
-    """Pallet-symmetric features of an ego-frame pose `[fwd / 10, lat / 10, cos, sin, valid]`.
+class GoalAxis(Module):
+    """Pallet-symmetric features of an ego-frame pose `p = [fwd m, lat m]`, `d = [cos, sin]`,
+    `valid` (`d` = 0 and `valid` = 0 where the heading is unknown). The position comes uncut.
 
     Forks enter a pallet from either end, but its tag, and so the pose, marks one: at the
     same alignment the tag lies 1 m further away and cos, sin flip their sign. This yields
     what both entries share: the vector to the pallet's centre, the one to its long axis
-    (the lateral error, once aligned) and the doubled angle. Both vectors come in units of
-    10 m and, clamped, of 1 m, where the last centimetres are resolvable.
+    (the lateral error, once aligned) and the doubled angle:
+
+        c = p - tag_offset * d        a = c - (c . d) * d
+        [tanh(s * c), tanh(s * a)] per scale s (1 / m), d0^2 - d1^2, 2 * d0 * d1, valid
+
+    The coarse scales reach the far end of the approach, the fine ones resolve its last
+    centimetres.
     """
 
-    out_features: ClassVar[int] = 11
-
-    def __init__(self, *, tag_offset: float) -> None:
+    def __init__(self, *, tag_offset: float, scales: tuple[float, ...]) -> None:
         super().__init__()
         self.tag_offset = tag_offset
+        self.scales = scales
 
     @override
     def forward(self, pose: Tensor) -> Tensor:
         direction, valid = pose[..., 2:4], pose[..., 4:]
-        centre = pose[..., :2] * 10 - self.tag_offset * direction
+        centre = pose[..., :2] - self.tag_offset * direction
         along = (centre * direction).sum(dim=-1, keepdim=True) * direction
         vectors = torch.cat([centre, centre - along], dim=-1)
         cos, sin = direction.split(1, dim=-1)
         return torch.cat(
             [
-                vectors / 10,
-                vectors.clamp(-1, 1),
+                *((scale * vectors).tanh() for scale in self.scales),
                 cos.square() - sin.square(),
                 2 * cos * sin,
                 valid,

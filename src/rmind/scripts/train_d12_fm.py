@@ -56,7 +56,7 @@ def main(argv: list[str] | None = None) -> pl.Trainer | None:
         "--goal-encoding",
         choices=("pose", "axis"),
         default="pose",
-        help="with --goal-heading: the pose as it is, or `PalletAxis` features of it",
+        help="with --goal-heading: the pose as it is, or `GoalAxis` features of it",
     )
     parser.add_argument(
         "--config-dir",
