@@ -7,8 +7,8 @@ as a clip's frames share them online. Pictures a 10 Hz render repeats on the ~30
 (`sim_job.json: frame_repeat`) are encoded once.
 
 Files sit under a digest of the encoder (weights and config) and the image transform, and
-are named after the recording's frame stamps, JPEG sizes and truck look. Reading every JPEG to hash it
-would cost as much as encoding it.
+are named after the recording's frame stamps, JPEG sizes and truck look. Reading every JPEG
+to hash it would cost as much as encoding it.
 """
 
 import hashlib
@@ -96,9 +96,7 @@ class _Encoder:
         )
         stamps = (job_dir / camera / f"frame_info_{camera}.txt").read_bytes()
         frames = range(0, len(stamps.split()) - 1, repeat)
-        sizes = [
-            Path(str(template).format(frame)).stat().st_size for frame in frames
-        ]
+        sizes = [Path(str(template).format(frame)).stat().st_size for frame in frames]
         content = repr((truck_look(job_dir), repeat, sizes)).encode()
         key = hashlib.sha256(stamps + content).hexdigest()[:16]
         paths = [
