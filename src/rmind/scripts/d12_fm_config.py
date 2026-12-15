@@ -1,6 +1,6 @@
 """Camera-layout configuration shared by audit and training launchers."""
 
-from omegaconf import DictConfig, OmegaConf
+from omegaconf import DictConfig, OmegaConf, open_dict
 
 GOAL_AXIS_SCALES = (0.1, 1.0, 5.0)  # 1 / m
 
@@ -93,6 +93,20 @@ def configure_goal_heading(config: DictConfig) -> None:
     }
     embedding._args_ = [axis, *embedding._args_]
     config.wandb.tags += ["goal_heading", "goal_encoding:axis"]
+
+
+def configure_wheel_angle(config: DictConfig) -> None:
+    """Add the measured drive wheel angle as one more observation token."""
+    with open_dict(config):
+        config.include_wheel_angle = True
+        paths = config.model.input_transform._args_[0].paths.continuous
+        paths.wheel_angle = ["data", "wheel_angle"]
+        config.observations.wheel_angle = ["continuous", "wheel_angle"]
+        embeddings = config.observation_embeddings
+        embeddings.wheel_angle = embeddings.fork_height
+        embeddings.wheel_angle._args_[0].in_features = 1
+        config.num_observations += 1
+        config.wandb.tags += ["wheel_angle"]
 
 
 def dataset_overrides(layout: str) -> list[str]:

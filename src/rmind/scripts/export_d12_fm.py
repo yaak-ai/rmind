@@ -177,13 +177,7 @@ def main() -> None:
             ]
             observations = [
                 transformed["continuous"][name][:, index : index + 1]
-                for name in (
-                    "speed",
-                    "fork_above_300",
-                    "relative_ego_pos",
-                    "relative_dropoff_pos",
-                    "fork_height",
-                )
+                for name in ("speed", *policy.observations)
             ]
             rotation = tuple(
                 value.to(arguments.device) for value in decoder.rope(index)

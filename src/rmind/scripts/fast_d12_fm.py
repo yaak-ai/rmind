@@ -70,6 +70,11 @@ def main() -> None:
         help="encode (and randomly augment) the images while training",
     )
     parser.add_argument("--augmented-copies", type=int, default=0)
+    parser.add_argument(
+        "--wheel-angle",
+        action="store_true",
+        help="the measured drive wheel angle (`linde/wheel_angle`) as an input",
+    )
     parser.add_argument("overrides", nargs="*")
     arguments = parser.parse_args()
     started = time.monotonic()
@@ -106,6 +111,7 @@ def main() -> None:
     trainer = train_d12_fm.main([
         f"--run-dir={output}",
         "--goal-heading",
+        *(["--wheel-angle"] if arguments.wheel_angle else []),
         f"--config-dir={config}",
         f"--table-cache={tables}",
         *(
