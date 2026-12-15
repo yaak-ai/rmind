@@ -56,19 +56,23 @@ class _Encoder:
         self.encoder = instantiate(config.model.image_encoder).eval().to(device)
         self.transform = instantiate(config.image_transform)
         self.device = device
-        description = OmegaConf.to_yaml(
-            OmegaConf.create({
-                "image_encoder": config.model.image_encoder,
-                "image_transform": config.image_transform,
-            }),
-            resolve=True,
+        description = json.dumps(
+            {
+                "image_encoder": OmegaConf.to_container(
+                    config.model.image_encoder, resolve=True
+                ),
+                "image_transform": OmegaConf.to_container(
+                    config.image_transform, resolve=True
+                ),
+            },
+            indent=2,
         )
         digest = hashlib.sha256(description.encode())
         for tensor in self.encoder.state_dict().values():
             digest.update(tensor.cpu().numpy().tobytes())
         self.directory = cache / digest.hexdigest()[:16]
         self.directory.mkdir(parents=True, exist_ok=True)
-        (self.directory / "encoder.yaml").write_text(description)
+        (self.directory / "encoder.json").write_text(description)
         self.lock = Lock()
         self.encoded = 0
 
