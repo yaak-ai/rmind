@@ -482,6 +482,12 @@ def main() -> None:
     )
     parser.add_argument("--lr", type=float, default=3e-5, help="prepare: learning rate")
     parser.add_argument(
+        "--fast",
+        action="store_true",
+        help="prepare: batch 8 x accumulate 1, no activation checkpointing, 8 loader threads "
+        "(same effective batch; ~4x faster on a 4090)",
+    )
+    parser.add_argument(
         "--head",
         choices=("rtc", "mlp"),
         default="rtc",
@@ -512,6 +518,14 @@ def main() -> None:
             max_steps=args.max_steps,
             head=args.head,
         )
+        if args.fast:
+            for key, value in (
+                ("datamodule.train.batch_size", 8),
+                ("trainer.accumulate_grad_batches", 1),
+                ("model.encoder.checkpoint", False),
+                ("datamodule.train.num_workers", 8),
+            ):
+                OmegaConf.update(config, key, value, force_add=True)
         OmegaConf.save(config, directory / "resolved.yaml", resolve=True)
         archive_inputs(config, args.baseline, directory, checkpoint)
         return

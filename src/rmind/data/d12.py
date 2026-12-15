@@ -38,6 +38,8 @@ Observations (model inputs, not targets):
     fork_above_300        lindelot/vehicle_state.fork_above_300    bool -> 0.0 / 1.0
     relative_ego_pos      rtls/pose + rtls/pallet_pose     WORLD ego, pallet, target
     relative_dropoff_pos  rtls/pose + dropoff.parquet      -> ego frame IN THE CONFIG
+    relative_pallet_pose  the same + the pallet / dropoff  (+ their headings, where
+    relative_dropoff_pose headings                          known)
 
 The two `relative_*` tokens are the intention (see the constants block). This
 module does NOT compute them: it emits the WORLD-frame ego pose, live pallet
@@ -157,6 +159,12 @@ TRACTION_SOURCES: Final = {
 # itself flagged `rejected` (~1% on some 2026-08-25 jobs) are dropped before the
 # join, so the nearest-in-time join falls back to a neighbouring good fix.
 #
+# The pallet and dropoff HEADINGS (degrees, the same convention) are optional:
+# `rtls/pallet_pose` carries one only where `has_heading` (the sim's physics
+# pallet; a single real UWB tag has none), `dropoff.parquet` only with a
+# `heading_deg` column (the heading to set the pallet down at). Unknown is null;
+# the config turns them into the `*_pose` tokens' (cos, sin, valid).
+#
 # These are inputs, never targets.
 POSE_TOPIC: Final = "rtls/pose"
 PALLET_TOPIC: Final = "rtls/pallet_pose"
@@ -169,14 +177,28 @@ WORLD_POSITION_COLUMNS: Final = (
     "ego_heading",
     "pallet_x",
     "pallet_y",
+    "pallet_heading",
     "target_x",
     "target_y",
+    "target_heading",
 )
 
 POSITION_DIM: Final = 2  # (forward, lateral); z/height is `fork_above_300`'s job
 
-# the ego-frame token columns the config's DuckDB stage produces from the above
-POSITIONS: Final = ("relative_ego_pos", "relative_dropoff_pos")
+# the ego-frame token columns the config's DuckDB stage produces from the above:
+# [fwd, lat], and the `*_pose` ones [fwd, lat, cos, sin, valid] with the heading
+# relative to the ego's (zeros and valid 0 where it is unknown)
+POSITIONS: Final = (
+    "relative_ego_pos",
+    "relative_dropoff_pos",
+    "relative_pallet_pose",
+    "relative_dropoff_pose",
+)
+
+# `episodes(setdown_weight=...)`: the raw row clock, and what counts as near a set-down
+RAW_HZ: Final = 30
+SETDOWN_LEVER: Final = 0.2  # fork1 below -this: lowering
+SETDOWN_MARGIN_S: Final = 2.0
 
 # optional: the same intention plus `fork_above_300` as ONE per-frame vector, for a
 # model that fuses a goal into every patch (`PatchPolicy`) instead of taking
@@ -240,6 +262,8 @@ def read_mcap(
         "log_time": pl.Datetime("ns"),
         "x_m": pl.Float32(),
         "y_m": pl.Float32(),
+        "heading_deg": pl.Float32(),
+        "has_heading": pl.Boolean(),
         "rejected": pl.Boolean(),
     }
 
@@ -404,7 +428,8 @@ def join_fork_height(table: pl.DataFrame, height: pl.DataFrame | None) -> pl.Dat
 
 
 def _read_dropoff(job_dir: Path) -> pl.DataFrame:
-    """The precomputed world-frame dropoff target(s), sorted by time.
+    """The precomputed world-frame dropoff target(s), sorted by time; the heading
+    is null for a file without a `heading_deg` column.
 
     Raises:
         ValueError: if the file is missing - it is a separate preprocessing step.
@@ -417,15 +442,16 @@ def _read_dropoff(job_dir: Path) -> pl.DataFrame:
         )
         raise ValueError(msg)
 
-    return (
-        pl
-        .read_parquet(path)
-        .sort("log_time")
-        .select(
-            "log_time",
-            pl.col("x_m").cast(pl.Float32).alias("target_x"),
-            pl.col("y_m").cast(pl.Float32).alias("target_y"),
-        )
+    dropoff = pl.read_parquet(path)
+    heading = (
+        pl.col("heading_deg") if "heading_deg" in dropoff.columns else pl.lit(None)
+    )
+
+    return dropoff.sort("log_time").select(
+        "log_time",
+        pl.col("x_m").cast(pl.Float32).alias("target_x"),
+        pl.col("y_m").cast(pl.Float32).alias("target_y"),
+        heading.cast(pl.Float32).alias("target_heading"),
     )
 
 
@@ -461,6 +487,11 @@ def _world_positions(
             "log_time",
             pl.col("x_m").cast(pl.Float32).alias("pallet_x"),
             pl.col("y_m").cast(pl.Float32).alias("pallet_y"),
+            pl
+            .when(pl.col("has_heading"))
+            .then(pl.col("heading_deg"))
+            .cast(pl.Float32)
+            .alias("pallet_heading"),
         )
     )
     if pallet.is_empty():
@@ -475,7 +506,11 @@ def _world_positions(
         .join_asof(pallet, on="log_time", strategy="nearest")
         .join_asof(target, on="log_time", strategy="backward")
         # frames before the first target row inherit it
-        .with_columns(pl.col("target_x", "target_y").fill_null(strategy="backward"))
+        .with_columns(
+            pl.col("target_x", "target_y", "target_heading").fill_null(
+                strategy="backward"
+            )
+        )
     )
 
 
@@ -525,6 +560,7 @@ def episodes(
     action_step: int | None = None,
     require_contiguous: bool = False,
     frame_repeat: int = 1,
+    setdown_weight: int = 1,
 ) -> pl.DataFrame:
     """Sliding windows over a positioned row table, on the RAW frame grid.
 
@@ -549,6 +585,12 @@ def episodes(
     i*repeat+repeat-1), and the other clips would see frames 33-67 ms stale, which
     the closed loop never does - it observes on arriving frames. Harmless on jobs
     that were not repeated: it only thins their clips.
+
+    `setdown_weight > 1` repeats every clip whose last frame lies within
+    `SETDOWN_MARGIN_S` of a fork-lowering command (`fork1` below
+    `-SETDOWN_LEVER`) that many times: the set-down (lower to the floor, then pull
+    out) is ~1-2 s of a ~75 s job, and the policy otherwise learns its duration
+    instead of when it is done.
 
     Raises:
         ValueError: if the job is too short for one episode.
@@ -581,6 +623,19 @@ def episodes(
         if not len(starts):
             message = "no clips on fresh frames remain"
             raise ValueError(message)
+    if setdown_weight > 1:
+        lowering = np.flatnonzero(table["fork1"].to_numpy() < -SETDOWN_LEVER)
+        anchors = starts + step * (episode_length - 1)
+        margin = round(SETDOWN_MARGIN_S * RAW_HZ)
+        near = np.zeros(len(starts), dtype=bool)
+        if len(lowering):
+            at = np.searchsorted(lowering, anchors)
+            gap = np.minimum(
+                np.abs(anchors - lowering[np.clip(at, 0, len(lowering) - 1)]),
+                np.abs(anchors - lowering[np.clip(at - 1, 0, len(lowering) - 1)]),
+            )
+            near = gap <= margin
+        starts = np.sort(np.r_[starts, np.repeat(starts[near], setdown_weight - 1)])
     input_id = table["input_id"][0]  # constant within a job
 
     history = [f"{c}/frame_idx" for c in cameras] + [
@@ -742,6 +797,7 @@ class D12EpisodeWindower:
         action_step: int | None = None,
         require_contiguous: bool = False,
         frame_repeat: int = 1,
+        setdown_weight: int = 1,
     ) -> None:
         self._cameras = cameras
         self._episode_length = episode_length
@@ -751,6 +807,7 @@ class D12EpisodeWindower:
         self._action_step = action_step
         self._require_contiguous = require_contiguous
         self._frame_repeat = frame_repeat
+        self._setdown_weight = setdown_weight
 
     @validate_call
     def __call__(self, *, frames: InstanceOf[pl.DataFrame]) -> pl.DataFrame:
@@ -764,6 +821,7 @@ class D12EpisodeWindower:
             action_step=self._action_step,
             require_contiguous=self._require_contiguous,
             frame_repeat=self._frame_repeat,
+            setdown_weight=self._setdown_weight,
         )
         logger.info("windowed d12 episodes", episodes=len(samples))
 

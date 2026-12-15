@@ -5,6 +5,7 @@ from typing import Any
 import torch
 from torch import Tensor, nn
 
+from rmind.components.nn import Remapper
 from rmind.components.rtc_flow_head import TokenTimeFlowHead
 from rmind.components.transformer.causal_frame import frame_rope_cos_sin
 from rmind.models.patch_policy_continuous import PatchPolicyContinuous
@@ -28,7 +29,17 @@ class D12FlowDecoderStep(nn.Module):
             message = "D12 flow export requires fork-only or the configured three-camera order"
             raise ValueError(message)
         self.policy = policy.eval()
-        self.input_names = (*policy.cameras, *INPUT_NAMES[3:])
+        # the goal tokens' inputs are named after the data columns feeding them:
+        # `relative_*_pos` [fwd, lat], or `relative_*_pose` with the heading
+        # (`d12_fm_config.configure_goal_heading`)
+        remapper = next(m for m in policy.input_transform if isinstance(m, Remapper))
+        self.goal_inputs = {
+            token: remapper.paths["continuous"][token][-1].key for token in GOAL_TOKENS
+        }
+        self.input_names = tuple(
+            self.goal_inputs.get(name, name)
+            for name in (*policy.cameras, *INPUT_NAMES[3:])
+        )
         self.rtc_enabled = isinstance(policy.fm_head, TokenTimeFlowHead)
         if self.rtc_enabled:
             self.input_names = (*self.input_names, "clean_prefix", "prefix_mask")
@@ -62,8 +73,9 @@ class D12FlowDecoderStep(nn.Module):
             tensors["speed"],
             {
                 "fork_above_300": tensors["fork_above_300"],
-                "relative_ego_pos": tensors["relative_ego_pos"],
-                "relative_dropoff_pos": tensors["relative_dropoff_pos"],
+                **{
+                    token: tensors[name] for token, name in self.goal_inputs.items()
+                },
                 "fork_height": tensors["fork_height"],
             },
         )
@@ -110,3 +122,4 @@ INPUT_NAMES = (
     "fm_x0",
 )
 OUTPUT_NAMES = ("actions", "new_k", "new_v")
+GOAL_TOKENS = ("relative_ego_pos", "relative_dropoff_pos")

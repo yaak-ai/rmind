@@ -140,9 +140,11 @@ def main() -> None:
         batch_data[camera] = (
             torch.from_numpy(np.stack(images)).unsqueeze(0).to(arguments.device)
         )
+    # the goal tokens read their data columns (`relative_*_pose` for a heading model)
     for name in ("speed", *policy.observations):
-        batch_data[name] = torch.tensor(
-            sample[name], dtype=torch.float32, device=arguments.device
+        column = decoder.goal_inputs.get(name, name)
+        batch_data[column] = torch.tensor(
+            sample[column], dtype=torch.float32, device=arguments.device
         ).unsqueeze(0)
     batch = {"data": batch_data}
     cache = cast(

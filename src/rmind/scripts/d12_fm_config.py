@@ -44,5 +44,17 @@ def configure_cameras(config: DictConfig, layout: str) -> None:
         )
 
 
+def configure_goal_heading(config: DictConfig) -> None:
+    """Feed the two goal tokens their `*_pose` columns, [fwd, lat, cos, sin, valid]
+    (the pallet's and the dropoff's heading relative to the ego's), under the same
+    token and export input names: the export manifest's width (5, not 2) tells
+    inference which ones a model takes."""
+    paths = config.model.input_transform._args_[0].paths.continuous
+    paths.relative_ego_pos = ["data", "relative_pallet_pose"]
+    paths.relative_dropoff_pos = ["data", "relative_dropoff_pose"]
+    config.relative_position_embedding._args_[0].in_features = 5
+    config.wandb.tags += ["goal_heading"]
+
+
 def dataset_overrides(layout: str) -> list[str]:
     return ["datamodule=palletjack/d12_fm_backward"] if layout == "backward" else []

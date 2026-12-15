@@ -154,7 +154,9 @@ samples:
       # scale as the other continuous inputs (recorded distances top out near
       # 4.5m, so nothing saturates). Widen it for a larger site. The kit does this
       # same rotate+scale before feeding the tokens, so training and inference
-      # share one definition.
+      # share one definition. The `*_pose` tokens add the pallet's / dropoff's
+      # heading relative to the ego's as (cos, sin) and a validity flag: zeros
+      # and 0 where it is unknown (a real pallet's single UWB tag has none).
       - _target_: pipefunc.PipeFunc
         output_name: positioned
         mapspec: "row_table[i] -> positioned[i]"
@@ -166,15 +168,21 @@ samples:
                   *,
                   radians(ego_heading) AS _t,
                   pallet_x - ego_x AS _pdx, pallet_y - ego_y AS _pdy,
-                  target_x - ego_x AS _tdx, target_y - ego_y AS _tdy
+                  target_x - ego_x AS _tdx, target_y - ego_y AS _tdy,
+                  radians(pallet_heading - ego_heading) AS _pa,
+                  radians(target_heading - ego_heading) AS _ta
                 FROM row_table
               ),
               positioned AS (
                 SELECT
                   * EXCLUDE (
-                    ego_x, ego_y, ego_heading, pallet_x, pallet_y, target_x, target_y,
-                    _t, _pdx, _pdy, _tdx, _tdy
+                    ego_x, ego_y, ego_heading, pallet_x, pallet_y, pallet_heading,
+                    target_x, target_y, target_heading, _t, _pdx, _pdy, _tdx, _tdy, _pa, _ta
                   ),
+                  [coalesce(cos(_pa), 0.0), coalesce(sin(_pa), 0.0), (_pa IS NOT NULL)::DOUBLE]
+                    AS _pallet_heading,
+                  [coalesce(cos(_ta), 0.0), coalesce(sin(_ta), 0.0), (_ta IS NOT NULL)::DOUBLE]
+                    AS _target_heading,
                   [
                     greatest(-1.0, least(1.0, ( cos(_t)*_pdx + sin(_t)*_pdy) / 10.0)),
                     greatest(-1.0, least(1.0, (-sin(_t)*_pdx + cos(_t)*_pdy) / 10.0))
@@ -189,7 +197,9 @@ samples:
               -- [ego fwd, ego lat, dropoff fwd, dropoff lat, fork_above_300], for
               -- a model that fuses a goal into every patch (PatchPolicy)
               SELECT
-                *,
+                * EXCLUDE (_pallet_heading, _target_heading),
+                list_concat(relative_ego_pos, _pallet_heading) AS relative_pallet_pose,
+                list_concat(relative_dropoff_pos, _target_heading) AS relative_dropoff_pose,
                 list_concat(
                   relative_ego_pos, relative_dropoff_pos, [fork_above_300::DOUBLE]
                 ) AS goal
@@ -214,6 +224,7 @@ samples:
           action_step: "${oc.select:action_step,null}"
           require_contiguous: "${oc.select:require_contiguous,false}"
           frame_repeat: "${oc.select:frame_repeat,1}"
+          setdown_weight: "${oc.select:setdown_weight,1}"
 
       # 4. plain vertical concat: every row already carries its job's `input_id`
       - _target_: pipefunc.PipeFunc

@@ -21,6 +21,7 @@ from rmind.scripts.d12_fm_config import (
     RTC_FM_HEAD,
     RTC_FM_INFERENCE_STEPS,
     configure_cameras,
+    configure_goal_heading,
     dataset_overrides,
 )
 from rmind.scripts.train import _train
@@ -43,6 +44,11 @@ def main() -> None:
         default="mlp",
         help="flow head: mlp (the config's) or rtc (the native token-time RTC head, "
         "trained from scratch with the rest of the model; export gets the RTC contract)",
+    )
+    parser.add_argument(
+        "--goal-heading",
+        action="store_true",
+        help="goal tokens with the pallet's and the dropoff's heading (relative_*_pose)",
     )
     parser.add_argument(
         "overrides",
@@ -78,6 +84,8 @@ def main() -> None:
             ],
         )
     configure_cameras(config, layout)
+    if arguments.goal_heading:
+        configure_goal_heading(config)
     if "data_root" in audit:
         config.paths.d12 = audit["data_root"]
     if arguments.steering_weight <= 0:
