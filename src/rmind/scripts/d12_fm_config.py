@@ -22,7 +22,6 @@ _FAST: tuple[str, ...] = (
     "model.encoder.checkpoint=false",
     # twice the steps per second, same gradients within rounding
     "model.encoder.attention_impl=flex",
-    "+model.optimizer.fused=true",
     "+compile_layers=encoder.layers",
 )
 _SHORT: tuple[str, ...] = (
