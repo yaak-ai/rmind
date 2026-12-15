@@ -19,6 +19,7 @@ from rmind.data.d12 import (
     D12EpisodeWindower,
     D12RowTableBuilder,
     DuckDBStage,
+    mast_dead_s,
     truck_look,
 )
 from rmind.scripts.d12_fm_config import configure_cameras, dataset_overrides
@@ -133,9 +134,14 @@ def main(argv: list[str] | None = None) -> None:
     if len(looks) > 1:
         msg = f"the jobs' images differ in how the truck looks: {sorted(looks)}"
         raise ValueError(msg)
+    masts = {mast_dead_s(job) for jobs in splits.values() for job in jobs} - {None}
+    if len(masts) > 1:
+        msg = f"the jobs' masts wait differently long before they move: {masts}"
+        raise ValueError(msg)
     manifest: dict[str, Any] = {
         "action_order": ACTION_ORDER,
         "truck_look": looks.pop(),
+        "mast_dead_s": masts.pop() if masts else None,
         "jobs": [],
     }
     train_actions = []

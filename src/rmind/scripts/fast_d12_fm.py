@@ -125,8 +125,10 @@ def main() -> None:
     audit = json.loads((output / "audit.json").read_text())
     meta |= {
         "truck_look": audit["truck_look"],
+        "mast_dead_s": audit["mast_dead_s"],
         "wandb": json.loads((output / "run.json").read_text())["url"],
         "steps": trainer.global_step,
+        "passes": round(trainer.global_step / trainer.num_training_batches, 2),
         "validation": {
             name: value.item()
             for name, value in trainer.callback_metrics.items()

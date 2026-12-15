@@ -20,6 +20,9 @@ _FAST: tuple[str, ...] = (
     "datamodule.train.num_workers=4",
     "trainer.accumulate_grad_batches=1",
     "model.encoder.checkpoint=false",
+    # twice the steps per second, same gradients within rounding
+    "model.encoder.attention_impl=flex",
+    "+compile_layers=encoder.layers",
 )
 _SHORT: tuple[str, ...] = (
     *_FAST,
@@ -32,7 +35,9 @@ _SHORT: tuple[str, ...] = (
 )
 PRESETS: dict[str, tuple[int, tuple[str, ...]]] = {
     "debug": (6, (*_SHORT, "num_layers=2", "lr_total_steps=4000")),
-    "experiment": (50, (*_SHORT, "num_layers=4", "lr_total_steps=15000")),
+    # only shows that a run works: it understates what its data can do
+    "quick": (50, (*_SHORT, "num_layers=4", "lr_total_steps=15000")),
+    "experiment": (50, (*_SHORT, "num_layers=4", "lr_total_steps=45000")),
     "full": (50, (*_FAST, "lr_total_steps=90000")),
 }
 

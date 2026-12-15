@@ -235,10 +235,12 @@ def main(argv: list[str] | None = None) -> pl.Trainer | None:
                 archive.add(source / path, arcname=path)
     resolved = cast("dict[str, Any]", OmegaConf.to_container(config, resolve=True))
     run = wandb.init(config=resolved, **config.wandb)
-    run.log_code(
-        root=str(source),
-        include_fn=lambda path: str(Path(path).relative_to(source)) in paths,
-    )
+    # an offline run stages the files on its host, where a later sync cannot find them
+    if not run.offline:
+        run.log_code(
+            root=str(source),
+            include_fn=lambda path: str(Path(path).relative_to(source)) in paths,
+        )
     (directory / "run.json").write_text(
         json.dumps({"id": run.id, "url": run.url}, indent=2) + "\n"
     )
