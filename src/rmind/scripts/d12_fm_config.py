@@ -2,9 +2,8 @@
 
 from omegaconf import DictConfig, OmegaConf
 
-from rmind.components.nn import PalletAxis
-
 PALLET_TAG_OFFSET_M = 0.5  # the sim pallet's tag, from its centre along +x
+PALLET_AXIS_SCALES = (0.1, 1.0, 5.0)  # 1 / m
 
 CAMERA_LAYOUTS: dict[str, tuple[str, ...]] = {
     "forward": ("cam_fork", "cam_left_forward", "cam_right_forward"),
@@ -85,7 +84,8 @@ def configure_goal_heading(config: DictConfig, encoding: str = "pose") -> None:
     embedding = config.relative_position_embedding
     embedding._args_[0].in_features = 5
     if encoding == "axis":
-        embedding._args_[0].in_features = PalletAxis.out_features
+        # two vectors per scale, the doubled angle and the validity flag
+        embedding._args_[0].in_features = 4 * len(PALLET_AXIS_SCALES) + 3
         embeddings = config.model.observation_embeddings.modules
         for name, tag_offset in (
             ("relative_ego_pos", PALLET_TAG_OFFSET_M),
@@ -94,6 +94,7 @@ def configure_goal_heading(config: DictConfig, encoding: str = "pose") -> None:
             axis = {
                 "_target_": "rmind.components.nn.PalletAxis",
                 "tag_offset": tag_offset,
+                "scales": list(PALLET_AXIS_SCALES),
             }
             embeddings[name] = {**embedding, "_args_": [axis, *embedding._args_]}
     config.wandb.tags += ["goal_heading", f"goal_encoding:{encoding}"]

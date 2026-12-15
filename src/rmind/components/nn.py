@@ -1,6 +1,6 @@
 from collections.abc import Callable, Mapping
 from functools import partial
-from typing import Any, ClassVar, final, override
+from typing import Any, final, override
 
 import torch
 from pydantic import InstanceOf, validate_call
@@ -227,15 +227,17 @@ class PalletAxis(Module):
     Forks enter a pallet from either end, but its tag, and so the pose, marks one: at the
     same alignment the tag lies 1 m further away and cos, sin flip their sign. This yields
     what both entries share: the vector to the pallet's centre, the one to its long axis
-    (the lateral error, once aligned) and the doubled angle. Both vectors come in units of
-    10 m and, clamped, of 1 m, where the last centimetres are resolvable.
+    (the lateral error, once aligned) and the doubled angle. Both vectors come once per
+    scale (1 / m), clamped to [-1, 1]: the coarse ones reach the far end of the approach,
+    the fine ones resolve its last centimetres.
     """
 
-    out_features: ClassVar[int] = 11
-
-    def __init__(self, *, tag_offset: float) -> None:
+    def __init__(
+        self, *, tag_offset: float, scales: tuple[float, ...] = (0.1, 1.0)
+    ) -> None:
         super().__init__()
         self.tag_offset = tag_offset
+        self.scales = scales
 
     @override
     def forward(self, pose: Tensor) -> Tensor:
@@ -246,8 +248,7 @@ class PalletAxis(Module):
         cos, sin = direction.split(1, dim=-1)
         return torch.cat(
             [
-                vectors / 10,
-                vectors.clamp(-1, 1),
+                *((scale * vectors).clamp(-1, 1) for scale in self.scales),
                 cos.square() - sin.square(),
                 2 * cos * sin,
                 valid,
