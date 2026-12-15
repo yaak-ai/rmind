@@ -222,30 +222,28 @@ class GoalVector(Module):
 
 @final
 class GoalAxis(Module):
-    """Pallet-symmetric features of an ego-frame pose `p = [fwd m, lat m]`, `d = [cos, sin]`,
-    `valid` (`d` = 0 and `valid` = 0 where the heading is unknown). The position comes uncut.
+    """Pallet-symmetric features of the ego-frame pose of a pallet's centre, or of its goal:
+    `c = [fwd m, lat m]` (uncut), `d = [cos, sin]`, `valid` (`d` and `valid` are 0 where the
+    heading is unknown).
 
-    Forks enter a pallet from either end, but its tag, and so the pose, marks one: at the
-    same alignment the tag lies 1 m further away and cos, sin flip their sign. This yields
-    what both entries share: the vector to the pallet's centre, the one to its long axis
-    (the lateral error, once aligned) and the doubled angle:
+    Forks enter a pallet from either end, but its heading marks one: from the other, cos and
+    sin flip their sign. This yields what both entries share: the vector to the centre, the
+    one to the long axis (the lateral error, once aligned) and the doubled angle:
 
-        c = p - tag_offset * d        a = c - (c . d) * d
+        a = c - (c . d) * d
         [tanh(s * c), tanh(s * a)] per scale s (1 / m), d0^2 - d1^2, 2 * d0 * d1, valid
 
     The coarse scales reach the far end of the approach, the fine ones resolve its last
     centimetres.
     """
 
-    def __init__(self, *, tag_offset: float, scales: tuple[float, ...]) -> None:
+    def __init__(self, *, scales: tuple[float, ...]) -> None:
         super().__init__()
-        self.tag_offset = tag_offset
         self.scales = scales
 
     @override
     def forward(self, pose: Tensor) -> Tensor:
-        direction, valid = pose[..., 2:4], pose[..., 4:]
-        centre = pose[..., :2] - self.tag_offset * direction
+        centre, direction, valid = pose.split([2, 2, 1], dim=-1)
         along = (centre * direction).sum(dim=-1, keepdim=True) * direction
         vectors = torch.cat([centre, centre - along], dim=-1)
         cos, sin = direction.split(1, dim=-1)

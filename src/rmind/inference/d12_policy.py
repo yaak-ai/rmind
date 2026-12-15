@@ -7,6 +7,10 @@ The checkpoint is the plain Lightning one, encoder weights included, whether it 
 trained on images or on cached patches. All `policy.horizon` actions are valid and
 `actions[:, 0]` belongs to the newest observation's time; a runner must not go past them
 (6 actions = one 5 Hz period for the `debug` preset, 50 for the others).
+
+New models take the pose of the pallet's CENTRE; the older ones without `GoalAxis` (V2F10,
+PF10) took its tag's, which is derived here. Checkpoints with an earlier axis encoding do
+not load: evaluate them with the commit in their `meta.json`.
 """
 
 from os import PathLike
@@ -18,6 +22,7 @@ from torch import Tensor
 from rmind.models.patch_policy_continuous import PatchPolicyContinuous
 
 GOAL_SCALE_M: Final = 10.0
+PALLET_TAG_OFFSET_M: Final = 0.5  # the sim pallet's tag, from its centre along +x
 FORK_HEIGHT_SCALE_M: Final = 2.3
 
 
@@ -30,13 +35,14 @@ class D12Observations(TypedDict):
     fork_above_300: Tensor  # (b, t) bool
     fork_height: Tensor  # (b, t, 3) [height m, sigma m, valid]
     ego: Tensor  # (b, t, 3) fork end, yaw toward the forks
-    pallet: Tensor  # (b, t, 3) its tag (0.5 m from the centre along +x), yaw of its +x
+    pallet: Tensor  # (b, t, 3) its centre, yaw of its +x
     dropoff: Tensor  # (b, t, 3) where the pallet's CENTRE shall end up, yaw of its +x
 
 
 def relative_pose(ego: Tensor, target: Tensor) -> Tensor:
     """[fwd m, lat m, cos, sin, valid] of world poses `(..., 3)`: the columns
-    `relative_*_pose_m` of `config/_templates/dataset/palletjack/d12.lib.yml`."""
+    `relative_pallet_centre_pose_m` and `relative_dropoff_pose_m` of
+    `config/_templates/dataset/palletjack/d12.lib.yml`."""
     x, y, _ = (target - ego).unbind(-1)
     yaw = ego[..., 2]
     position = torch.stack(
@@ -98,6 +104,8 @@ class D12Policy:
         ])
         pallet = relative_pose(state["ego"], state["pallet"])
         dropoff = relative_pose(state["ego"], state["dropoff"])
+        tag = pallet.clone()
+        tag[..., :2] += PALLET_TAG_OFFSET_M * pallet[..., 2:4]
         batch = {
             "data": {
                 **{
@@ -108,11 +116,11 @@ class D12Policy:
                 "fork_above_300": state["fork_above_300"],
                 "fork_height": (state["fork_height"] / scale)
                 * state["fork_height"][..., 2:],
-                "relative_ego_pos": scaled(pallet)[..., :2],
+                "relative_ego_pos": scaled(tag)[..., :2],
                 "relative_dropoff_pos": scaled(dropoff)[..., :2],
-                "relative_pallet_pose": scaled(pallet),
+                "relative_pallet_pose": scaled(tag),
                 "relative_dropoff_pose": scaled(dropoff),
-                "relative_pallet_pose_m": pallet,
+                "relative_pallet_centre_pose_m": pallet,
                 "relative_dropoff_pose_m": dropoff,
             }
         }

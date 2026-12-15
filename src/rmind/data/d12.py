@@ -40,7 +40,8 @@ Observations (model inputs, not targets):
     relative_dropoff_pos  rtls/pose + dropoff.parquet      -> ego frame IN THE CONFIG
     relative_pallet_pose  the same + the pallet / dropoff  (+ their headings, where
     relative_dropoff_pose headings                          known)
-    relative_*_pose_m     the same poses in metres, uncut
+    relative_pallet_centre_pose_m   the same poses in metres, uncut, the pallet's of
+    relative_dropoff_pose_m         its centre instead of its tag
 
 The two `relative_*` tokens are the intention (see the constants block). This
 module does NOT compute them: it emits the WORLD-frame ego pose, live pallet
@@ -197,13 +198,14 @@ POSITION_DIM: Final = 2  # (forward, lateral); z/height is `fork_above_300`'s jo
 
 # the ego-frame token columns the config's DuckDB stage produces from the above:
 # [fwd, lat], and the `*_pose` ones [fwd, lat, cos, sin, valid] with the heading
-# relative to the ego's (zeros and valid 0 where it is unknown); `*_pose_m` in metres
+# relative to the ego's (zeros and valid 0 where it is unknown); `*_pose_m` in metres,
+# uncut, the pallet's of its centre instead of its tag
 POSITIONS: Final = (
     "relative_ego_pos",
     "relative_dropoff_pos",
     "relative_pallet_pose",
     "relative_dropoff_pose",
-    "relative_pallet_pose_m",
+    "relative_pallet_centre_pose_m",
     "relative_dropoff_pose_m",
 )
 
@@ -364,8 +366,8 @@ def row_table(
     per_camera: dict[str, pl.DataFrame] = {}
     for camera in cameras:
         camera_dir = job_dir / camera
-        if not (camera_dir / "video.mp4").is_file():
-            msg = f"{camera}: no video.mp4 in {camera_dir}"
+        if not camera_dir.is_dir():
+            msg = f"no {camera} in {job_dir}"
             raise ValueError(msg)
 
         frames = topics[f"cam_{camera.removeprefix('cam_')}/frame"].sort("log_time")
