@@ -32,7 +32,9 @@ _SHORT: tuple[str, ...] = (
 )
 PRESETS: dict[str, tuple[int, tuple[str, ...]]] = {
     "debug": (6, (*_SHORT, "num_layers=2", "lr_total_steps=4000")),
-    "experiment": (50, (*_SHORT, "num_layers=4", "lr_total_steps=15000")),
+    # only shows that a run works: it understates what its data can do
+    "quick": (50, (*_SHORT, "num_layers=4", "lr_total_steps=15000")),
+    "experiment": (50, (*_SHORT, "num_layers=4", "lr_total_steps=45000")),
     "full": (50, (*_FAST, "lr_total_steps=90000")),
 }
 
