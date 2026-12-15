@@ -15,7 +15,10 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from structlog import get_logger
 from torch import nn
+
+logger = get_logger(__name__)
 
 
 def parse_args() -> argparse.Namespace:
@@ -122,6 +125,7 @@ def main() -> None:
                 for split, vs in (("train", train_loss), ("val", val_loss))
                 for n, v in zip(names, vs, strict=True)
             }
+            logger.info("step", step=step, s=round(time.monotonic() - started), **log)
             if run:
                 run.log(log, step=step)
 
