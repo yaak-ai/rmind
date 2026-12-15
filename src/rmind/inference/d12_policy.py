@@ -14,11 +14,12 @@ not load: evaluate them with the commit in their `meta.json`.
 """
 
 from os import PathLike
-from typing import Final, Self, TypedDict
+from typing import Final, NotRequired, Self, TypedDict
 
 import torch
 from torch import Tensor
 
+from rmind.data.d12 import WHEEL_ANGLE
 from rmind.models.patch_policy_continuous import PatchPolicyContinuous
 
 GOAL_SCALE_M: Final = 10.0
@@ -37,6 +38,7 @@ class D12Observations(TypedDict):
     ego: Tensor  # (b, t, 3) fork end, yaw toward the forks
     pallet: Tensor  # (b, t, 3) its centre, yaw of its +x
     dropoff: Tensor  # (b, t, 3) where the pallet's CENTRE shall end up, yaw of its +x
+    wheel_angle: NotRequired[Tensor]  # (b, t) deg, measured, + = left; `--wheel-angle`
 
 
 def relative_pose(ego: Tensor, target: Tensor) -> Tensor:
@@ -124,6 +126,9 @@ class D12Policy:
                 "relative_dropoff_pose_m": dropoff,
             }
         }
+        if "wheel_angle" in self.model.observations:
+            angle = observations["wheel_angle"].to(device, torch.float32)
+            batch["data"]["wheel_angle"] = angle * WHEEL_ANGLE["wheel_angle"].scale
         features = self.model.features(batch)[:, -1]
         actions = self.model.fm_sample(features, x0=noise)
         return (actions * self.model.action_std + self.model.action_mean).clamp(-1, 1)

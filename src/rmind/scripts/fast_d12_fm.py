@@ -23,7 +23,7 @@ import torch
 from pytorch_lightning.callbacks import Timer
 
 from rmind.scripts import prepare_d12_fm, train_d12_fm
-from rmind.scripts.d12_fm_config import PRESETS
+from rmind.scripts.d12_fm_config import BATCH_SIZE, PRESETS
 
 SOURCE = Path(__file__).resolve().parents[3]
 MODELS = Path("/nasa/team-space/nikita/ml1023/fast/models")
@@ -70,6 +70,16 @@ def main() -> None:
         help="encode (and randomly augment) the images while training",
     )
     parser.add_argument("--augmented-copies", type=int, default=0)
+    parser.add_argument(
+        "--wheel-angle",
+        action="store_true",
+        help="the measured drive wheel angle (`linde/wheel_angle`) as an input",
+    )
+    parser.add_argument(
+        "--passes",
+        type=float,
+        help="train this many passes over the windows instead of the preset's steps",
+    )
     parser.add_argument("overrides", nargs="*")
     arguments = parser.parse_args()
     started = time.monotonic()
@@ -101,11 +111,19 @@ def main() -> None:
         f"--data-root={dataset / 'jobs'}",
         f"--config-dir={config}",
         f"--table-cache={tables}",
+        "+frame_repeat=3",
     ])
     prepared = time.monotonic()
+    audit = json.loads((output / "audit.json").read_text())
+    if arguments.passes:
+        windows = sum(
+            job["windows"] for job in audit["jobs"] if job["split"] == "train"
+        )
+        preset += (f"lr_total_steps={round(arguments.passes * windows / BATCH_SIZE)}",)
     trainer = train_d12_fm.main([
         f"--run-dir={output}",
         "--goal-heading",
+        *(["--wheel-angle"] if arguments.wheel_angle else []),
         f"--config-dir={config}",
         f"--table-cache={tables}",
         *(
@@ -122,10 +140,9 @@ def main() -> None:
         *arguments.overrides,
     ])
     timer = next(c for c in trainer.callbacks if isinstance(c, Timer))
-    audit = json.loads((output / "audit.json").read_text())
     meta |= {
         "truck_look": audit["truck_look"],
-        "mast_dead_s": audit["mast_dead_s"],
+        "mast": audit["mast"],
         "wandb": json.loads((output / "run.json").read_text())["url"],
         "steps": trainer.global_step,
         "passes": round(trainer.global_step / trainer.num_training_batches, 2),

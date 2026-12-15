@@ -38,7 +38,7 @@ class D12FlowDecoderStep(nn.Module):
         }
         self.input_names = tuple(
             self.goal_inputs.get(name, name)
-            for name in (*policy.cameras, *INPUT_NAMES[3:])
+            for name in (*policy.cameras, "speed", *policy.observations, *CACHE_NAMES)
         )
         self.rtc_enabled = isinstance(policy.fm_head, TokenTimeFlowHead)
         if self.rtc_enabled:
@@ -72,11 +72,8 @@ class D12FlowDecoderStep(nn.Module):
             images,
             tensors["speed"],
             {
-                "fork_above_300": tensors["fork_above_300"],
-                **{
-                    token: tensors[name] for token, name in self.goal_inputs.items()
-                },
-                "fork_height": tensors["fork_height"],
+                name: tensors[self.goal_inputs.get(name, name)]
+                for name in self.policy.observations
             },
         )
         encoded, new_k, new_v = self.policy.encoder.step(
@@ -105,21 +102,6 @@ class D12FlowDecoderStep(nn.Module):
         return actions, new_k.transpose(0, 1), new_v.transpose(0, 1)
 
 
-INPUT_NAMES = (
-    "cam_fork",
-    "cam_left_forward",
-    "cam_right_forward",
-    "speed",
-    "fork_above_300",
-    "relative_ego_pos",
-    "relative_dropoff_pos",
-    "fork_height",
-    "past_k",
-    "past_v",
-    "cache_bias",
-    "rope_cos",
-    "rope_sin",
-    "fm_x0",
-)
+CACHE_NAMES = ("past_k", "past_v", "cache_bias", "rope_cos", "rope_sin", "fm_x0")
 OUTPUT_NAMES = ("actions", "new_k", "new_v")
 GOAL_TOKENS = ("relative_ego_pos", "relative_dropoff_pos")

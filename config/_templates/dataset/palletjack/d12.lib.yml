@@ -144,6 +144,7 @@ samples:
           traction_source: command
           max_skew_s: 1.0
           include_fork_height: "${oc.select:include_fork_height,false}"
+          include_wheel_angle: "${oc.select:include_wheel_angle,false}"
           cache: "${oc.select:table_cache,null}"
 
       # 2. the intention transform, in the config just like the car waypoints:

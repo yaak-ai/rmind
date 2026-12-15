@@ -19,7 +19,7 @@ from rmind.data.d12 import (
     D12EpisodeWindower,
     D12RowTableBuilder,
     DuckDBStage,
-    mast_dead_s,
+    simulated_mast,
     truck_look,
 )
 from rmind.scripts.d12_fm_config import configure_cameras, dataset_overrides
@@ -70,6 +70,11 @@ def inspect_job(  # ruff: ignore[too-many-arguments]
     return audit, actions
 
 
+def declared_mast_range(meta: Path) -> dict[str, tuple[float, float]]:
+    """Field of `Mast` -> bounds, for a set whose episodes vary the mast on purpose."""
+    return json.loads(meta.read_text(encoding="utf-8")).get("mast_range", {}) if meta.is_file() else {}
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
@@ -97,6 +102,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--table-cache", type=Path, help="reuse the jobs' row tables from here"
     )
+    parser.add_argument("overrides", nargs="*")
     arguments = parser.parse_args(argv)
     arguments.output.mkdir(parents=True, exist_ok=True)
     config_dir = arguments.config_dir.resolve()
@@ -114,6 +120,7 @@ def main(argv: list[str] | None = None) -> None:
                     if arguments.datamodule
                     else []
                 ),
+                *arguments.overrides,
             ],
         )
     configure_cameras(config, arguments.camera_layout)
@@ -134,14 +141,24 @@ def main(argv: list[str] | None = None) -> None:
     if len(looks) > 1:
         msg = f"the jobs' images differ in how the truck looks: {sorted(looks)}"
         raise ValueError(msg)
-    masts = {mast_dead_s(job) for jobs in splits.values() for job in jobs} - {None}
-    if len(masts) > 1:
-        msg = f"the jobs' masts wait differently long before they move: {masts}"
+    masts = {simulated_mast(job) for jobs in splits.values() for job in jobs} - {None}
+    mast_range = declared_mast_range(Path(config.paths.d12).parent / "meta.json")
+    if mast_range:
+        masts = {
+            mast
+            for mast in masts
+            if not all(
+                low <= getattr(mast, name) <= high
+                for name, (low, high) in mast_range.items()
+            )
+        }
+    if len(masts) > (0 if mast_range else 1):
+        msg = f"the jobs' masts differ, or leave the declared {mast_range}: {masts}"
         raise ValueError(msg)
     manifest: dict[str, Any] = {
         "action_order": ACTION_ORDER,
         "truck_look": looks.pop(),
-        "mast_dead_s": masts.pop() if masts else None,
+        "mast": mast_range or (masts.pop()._asdict() if masts else None),
         "jobs": [],
     }
     train_actions = []

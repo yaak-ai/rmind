@@ -141,6 +141,10 @@ SIGNALS: Final = {
     ),
 }
 
+# optional input (`include_wheel_angle`): the MEASURED drive wheel angle, + = left, about
+# +-90 deg at full lock; `steering` is the command
+WHEEL_ANGLE: Final = {"wheel_angle": Signal("linde/wheel_angle", "angle_deg", 1 / 90)}
+
 # alternative traction sources, selectable with --traction-source
 TRACTION_SOURCES: Final = {
     "reported": ("linde/traction", "traction_pct"),
@@ -228,8 +232,8 @@ ACTIONS: Final = ("traction", "steering", "fork1")
 
 
 def resolve_signal(name: str, traction_source: str) -> Signal:
-    """`SIGNALS[name]`, with traction redirected to the selected source."""
-    signal = SIGNALS[name]
+    """The signal `name`, with traction redirected to the selected source."""
+    signal = (SIGNALS | WHEEL_ANGLE)[name]
     if name != "traction":
         return signal
 
@@ -256,9 +260,16 @@ def truck_look(job_dir: Path) -> str:
     return look
 
 
-def mast_dead_s(job_dir: Path) -> tuple[float, float] | None:
-    """How long the job's simulated mast waits before it moves up, down from rest; values
-    must not mix in one training set. Jobs before 2026-12-15 do not say: no wait.
+class Mast(NamedTuple):
+    """A job's simulated mast; a training set mixes values only where it declares so."""
+
+    dead_up_s: float = 0.0  # how long it waits before it moves up from rest
+    dead_down_s: float = 0.0
+    speed: float = 1.0  # factor
+
+
+def simulated_mast(job_dir: Path) -> Mast | None:
+    """The mast of a job; those before 2026-12-15 do not say: no wait.
 
     None, valid beside any value, for levels c1 and c2: their only stroke lifts from the
     floor, where the wait is a separate one that did not change.
@@ -267,8 +278,7 @@ def mast_dead_s(job_dir: Path) -> tuple[float, float] | None:
     job = json.loads(path.read_text()) if path.is_file() else {}
     if job.get("result", {}).get("level") in {"c1", "c2"}:
         return None
-    up, down = job.get("mast_dead_s", (0.0, 0.0))
-    return up, down
+    return Mast(*job.get("mast_dead_s", (0.0, 0.0)), job.get("mast_speed", 1.0))
 
 
 def encoded_frame_count(camera_dir: Path, camera: str) -> int:
@@ -314,7 +324,7 @@ def read_mcap(
         }
         for c in cameras
     }
-    for name in SIGNALS:
+    for name in (*SIGNALS, *WHEEL_ANGLE):
         signal = resolve_signal(name, traction_source)
         topic = fields.setdefault(signal.topic, {"log_time": pl.Datetime("ns")})
         topic[signal.field] = signal.dtype
@@ -365,6 +375,7 @@ def row_table(
     traction_source: str,
     max_skew_s: float,
     include_fork_height: bool = False,
+    include_wheel_angle: bool = False,
 ) -> pl.DataFrame:
     """One row per reference-camera frame: frame indices, signals, WORLD positions.
 
@@ -419,7 +430,7 @@ def row_table(
             table = table.join_asof(frames, on="log_time", strategy="nearest")
 
     validity: list[str] = []
-    for name in SIGNALS:
+    for name in (*SIGNALS, *(WHEEL_ANGLE if include_wheel_angle else ())):
         signal = resolve_signal(name, traction_source)
         columns = [(pl.col(signal.field).cast(pl.Float32) * signal.scale).alias(name)]
         if signal.valid_field is not None:
@@ -709,6 +720,7 @@ def episodes(
     history = [f"{c}/frame_idx" for c in cameras] + [
         name for name in SIGNALS if name not in ACTIONS or horizon == 1
     ]
+    history += [name for name in WHEEL_ANGLE if name in table.columns]
     chunked = list(ACTIONS) if horizon > 1 else []
     lists = [c for c in (*POSITIONS, GOAL, "fork_height") if c in table.columns]
 
@@ -770,6 +782,7 @@ class D12RowTableBuilder:
         traction_source: str = "command",
         max_skew_s: float = 1.0,
         include_fork_height: bool = False,
+        include_wheel_angle: bool = False,
         cache: Path | None = None,
     ) -> None:
         if reference not in cameras:
@@ -784,6 +797,7 @@ class D12RowTableBuilder:
         self._traction_source = traction_source
         self._max_skew_s = max_skew_s
         self._include_fork_height = include_fork_height
+        self._include_wheel_angle = include_wheel_angle
         self._cache = cache
 
     @validate_call
@@ -808,6 +822,7 @@ class D12RowTableBuilder:
             self._traction_source,
             self._max_skew_s,
             self._include_fork_height,
+            self._include_wheel_angle,
         )
         digest = hashlib.sha256(repr(parameters).encode())
         for path in (
@@ -828,6 +843,7 @@ class D12RowTableBuilder:
             traction_source=self._traction_source,
             max_skew_s=self._max_skew_s,
             include_fork_height=self._include_fork_height,
+            include_wheel_angle=self._include_wheel_angle,
         ).with_columns(pl.lit(job_dir.name).alias("input_id"))
 
         logger.info(
