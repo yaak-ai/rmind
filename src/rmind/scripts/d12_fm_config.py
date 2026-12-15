@@ -20,6 +20,10 @@ _FAST: tuple[str, ...] = (
     "datamodule.train.num_workers=4",
     "trainer.accumulate_grad_batches=1",
     "model.encoder.checkpoint=false",
+    # twice the steps per second, same gradients within rounding
+    "model.encoder.attention_impl=flex",
+    "+model.optimizer.fused=true",
+    "+compile_layers=encoder.layers",
 )
 _SHORT: tuple[str, ...] = (
     *_FAST,

@@ -22,6 +22,9 @@ def _train(cfg: DictConfig) -> pl.Trainer:
 
     logger.debug("instantiating model", target=cfg.model._target_)
     model: pl.LightningModule = instantiate(cfg.model)
+    if path := cfg.get("compile_layers"):
+        for layer in model.get_submodule(path):
+            layer.compile()  # in place: parameter names and checkpoints stay the same
 
     logger.debug("instantiating datamodule", target=cfg.datamodule._target_)
     datamodule: pl.LightningDataModule = instantiate(cfg.datamodule)
