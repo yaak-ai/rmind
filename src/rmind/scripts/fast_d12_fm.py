@@ -139,6 +139,8 @@ def main() -> None:
         "+wandb.group=ml1023-fast",
         *arguments.overrides,
     ])
+    # the callback saves every few thousand steps only
+    trainer.save_checkpoint(output / "checkpoints/last.ckpt")
     timer = next(c for c in trainer.callbacks if isinstance(c, Timer))
     meta |= {
         "truck_look": audit["truck_look"],
