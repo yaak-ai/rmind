@@ -100,7 +100,7 @@ def configure_goal_heading(config: DictConfig, *, fork_entry: bool = False) -> N
     if fork_entry:
         paths.relative_ego_pos = ["data", "relative_pallet_entry_pose_m"]
         pallet = deepcopy(embedding)
-        pallet._args_[0].entry = True
+        pallet._args_[0] = {**axis, "entry": True}
         pallet._args_[1].in_features += 2
         config.observation_embeddings.relative_ego_pos = pallet
         config.wandb.tags += ["fork_entry"]
