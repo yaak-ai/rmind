@@ -39,6 +39,9 @@ class D12Observations(TypedDict):
     pallet: Tensor  # (b, t, 3) its centre, yaw of its +x
     dropoff: Tensor  # (b, t, 3) where the pallet's CENTRE shall end up, yaw of its +x
     wheel_angle: NotRequired[Tensor]  # (b, t) deg, measured, + = left; `--wheel-angle`
+    # (b, t) world yaw of the forks once inside the pallet: its own or the opposite one;
+    # `--fork-entry`
+    entry_yaw: NotRequired[Tensor]
 
 
 def relative_pose(ego: Tensor, target: Tensor) -> Tensor:
@@ -126,6 +129,12 @@ class D12Policy:
                 "relative_dropoff_pose_m": dropoff,
             }
         }
+        if "entry_yaw" in observations:
+            entry = state["pallet"].clone()
+            entry[..., 2] = observations["entry_yaw"].to(device, torch.float32)
+            batch["data"]["relative_pallet_entry_pose_m"] = relative_pose(
+                state["ego"], entry
+            )
         if "wheel_angle" in self.model.observations:
             angle = observations["wheel_angle"].to(device, torch.float32)
             batch["data"]["wheel_angle"] = angle * WHEEL_ANGLE["wheel_angle"].scale

@@ -42,6 +42,7 @@ Observations (model inputs, not targets):
     relative_dropoff_pose headings                          known)
     relative_pallet_centre_pose_m   the same poses in metres, uncut, the pallet's of
     relative_dropoff_pose_m         its centre instead of its tag
+    relative_pallet_entry_pose_m    the centre with the heading of the forks inside it
 
 The two `relative_*` tokens are the intention (see the constants block). This
 module does NOT compute them: it emits the WORLD-frame ego pose, live pallet
@@ -203,13 +204,15 @@ POSITION_DIM: Final = 2  # (forward, lateral); z/height is `fork_above_300`'s jo
 # the ego-frame token columns the config's DuckDB stage produces from the above:
 # [fwd, lat], and the `*_pose` ones [fwd, lat, cos, sin, valid] with the heading
 # relative to the ego's (zeros and valid 0 where it is unknown); `*_pose_m` in metres,
-# uncut, the pallet's of its centre instead of its tag
+# uncut, the pallet's of its centre instead of its tag; `relative_pallet_entry_pose_m`
+# with the heading of the forks once inside, which tells the fork entry
 POSITIONS: Final = (
     "relative_ego_pos",
     "relative_dropoff_pos",
     "relative_pallet_pose",
     "relative_dropoff_pose",
     "relative_pallet_centre_pose_m",
+    "relative_pallet_entry_pose_m",
     "relative_dropoff_pose_m",
 )
 

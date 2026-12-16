@@ -1,5 +1,7 @@
 """Camera-layout configuration shared by audit and training launchers."""
 
+from copy import deepcopy
+
 from omegaconf import DictConfig, OmegaConf, open_dict
 
 GOAL_AXIS_SCALES = (0.1, 1.0, 5.0)  # 1 / m
@@ -78,10 +80,11 @@ def configure_cameras(config: DictConfig, layout: str) -> None:
         )
 
 
-def configure_goal_heading(config: DictConfig) -> None:
+def configure_goal_heading(config: DictConfig, *, fork_entry: bool = False) -> None:
     """Feed the two goal tokens the poses of the pallet's centre and of its goal, [fwd m,
-    lat m, cos, sin, valid], through `GoalAxis`. The export names its inputs after the
-    columns, which tells inference what a model takes."""
+    lat m, cos, sin, valid], through `GoalAxis`; with `fork_entry` the pallet's token also
+    tells from which end the forks go in. The export names its inputs after the columns,
+    which tells inference what a model takes."""
     paths = config.model.input_transform._args_[0].paths.continuous
     paths.relative_ego_pos = ["data", "relative_pallet_centre_pose_m"]
     paths.relative_dropoff_pos = ["data", "relative_dropoff_pose_m"]
@@ -94,6 +97,13 @@ def configure_goal_heading(config: DictConfig) -> None:
     }
     embedding._args_ = [axis, *embedding._args_]
     config.wandb.tags += ["goal_heading", "goal_encoding:axis"]
+    if fork_entry:
+        paths.relative_ego_pos = ["data", "relative_pallet_entry_pose_m"]
+        pallet = deepcopy(embedding)
+        pallet._args_[0].entry = True
+        pallet._args_[1].in_features += 2
+        config.observation_embeddings.relative_ego_pos = pallet
+        config.wandb.tags += ["fork_entry"]
 
 
 def configure_wheel_angle(config: DictConfig) -> None:

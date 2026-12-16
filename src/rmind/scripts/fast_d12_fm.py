@@ -71,6 +71,11 @@ def main() -> None:
     )
     parser.add_argument("--augmented-copies", type=int, default=0)
     parser.add_argument(
+        "--fork-entry",
+        action="store_true",
+        help="from which end of the pallet the forks go in, as an input",
+    )
+    parser.add_argument(
         "--wheel-angle",
         action="store_true",
         help="the measured drive wheel angle (`linde/wheel_angle`) as an input",
@@ -123,6 +128,7 @@ def main() -> None:
     trainer = train_d12_fm.main([
         f"--run-dir={output}",
         "--goal-heading",
+        *(["--fork-entry"] if arguments.fork_entry else []),
         *(["--wheel-angle"] if arguments.wheel_angle else []),
         f"--config-dir={config}",
         f"--table-cache={tables}",

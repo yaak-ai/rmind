@@ -161,6 +161,9 @@ samples:
       # and 0 where it is unknown (a real pallet's single UWB tag has none). The
       # `*_pose_m` ones are for new models: in metres, uncut, and the pallet's is
       # its CENTRE's, 0.5 m behind the sim pallet's tag (without a heading: the tag).
+      # `relative_pallet_entry_pose_m` is that pose with the heading of the forks once
+      # inside, from where in the job they come nearest to the centre: the pallet's or
+      # its opposite, the same for the whole job.
       - _target_: pipefunc.PipeFunc
         output_name: positioned
         mapspec: "row_table[i] -> positioned[i]"
@@ -188,26 +191,32 @@ samples:
                   [coalesce(cos(_ta), 0.0), coalesce(sin(_ta), 0.0), (_ta IS NOT NULL)::DOUBLE]
                     AS _target_heading,
                   [cos(_t)*_pdx + sin(_t)*_pdy, -sin(_t)*_pdx + cos(_t)*_pdy] AS _pallet_m,
+                  [_pallet_m[i] - 0.5 * _pallet_heading[i] FOR i IN [1, 2]] AS _centre_m,
                   [cos(_t)*_tdx + sin(_t)*_tdy, -sin(_t)*_tdx + cos(_t)*_tdy] AS _target_m,
                   [greatest(-1.0, least(1.0, v / 10.0)) FOR v IN _pallet_m] AS relative_ego_pos,
                   [greatest(-1.0, least(1.0, v / 10.0)) FOR v IN _target_m] AS relative_dropoff_pos
                 FROM ego
+              ),
+              entry AS (
+                SELECT sign(arg_min(_pallet_heading[1], list_distance(_centre_m, [0.0, 0.0]))) AS _side
+                FROM positioned
               )
               -- `goal`: the same intention + the mast switch as ONE 5-vector
               -- [ego fwd, ego lat, dropoff fwd, dropoff lat, fork_above_300], for
               -- a model that fuses a goal into every patch (PatchPolicy)
               SELECT
-                * EXCLUDE (_pallet_heading, _target_heading, _pallet_m, _target_m),
+                * EXCLUDE (_pallet_heading, _target_heading, _pallet_m, _centre_m, _target_m, _side),
                 list_concat(relative_ego_pos, _pallet_heading) AS relative_pallet_pose,
                 list_concat(relative_dropoff_pos, _target_heading) AS relative_dropoff_pose,
+                list_concat(_centre_m, _pallet_heading) AS relative_pallet_centre_pose_m,
                 list_concat(
-                  [_pallet_m[i] - 0.5 * _pallet_heading[i] FOR i IN [1, 2]], _pallet_heading
-                ) AS relative_pallet_centre_pose_m,
+                  _centre_m, [_side * _pallet_heading[1], _side * _pallet_heading[2], _pallet_heading[3]]
+                ) AS relative_pallet_entry_pose_m,
                 list_concat(_target_m, _target_heading) AS relative_dropoff_pose_m,
                 list_concat(
                   relative_ego_pos, relative_dropoff_pos, [fork_above_300::DOUBLE]
                 ) AS goal
-              FROM positioned
+              FROM positioned, entry
 
       # 3. sliding-window episodes over the positioned row table
       - _target_: pipefunc.PipeFunc

@@ -54,6 +54,11 @@ def main(argv: list[str] | None = None) -> pl.Trainer | None:
         help="goal tokens from the poses of the pallet's centre and its goal (`GoalAxis`)",
     )
     parser.add_argument(
+        "--fork-entry",
+        action="store_true",
+        help="with --goal-heading: the pallet's token also tells which end the forks enter",
+    )
+    parser.add_argument(
         "--wheel-angle",
         action="store_true",
         help="the measured drive wheel angle (`linde/wheel_angle`) as an input",
@@ -83,6 +88,8 @@ def main(argv: list[str] | None = None) -> pl.Trainer | None:
         help="extra Hydra overrides, e.g. trainer.max_epochs=40 (after the audited ones)",
     )
     arguments = parser.parse_args(argv)
+    if arguments.fork_entry and not arguments.goal_heading:
+        parser.error("--fork-entry needs --goal-heading")
     directory = arguments.run_dir.resolve()
     source = Path(__file__).resolve().parents[3]
     statistics = OmegaConf.load(directory / "action_stats.yaml")
@@ -113,7 +120,7 @@ def main(argv: list[str] | None = None) -> pl.Trainer | None:
         )
     configure_cameras(config, layout)
     if arguments.goal_heading:
-        configure_goal_heading(config)
+        configure_goal_heading(config, fork_entry=arguments.fork_entry)
     if arguments.wheel_angle:
         configure_wheel_angle(config)
     if "data_root" in audit:

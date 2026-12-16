@@ -235,11 +235,15 @@ class GoalAxis(Module):
 
     The coarse scales reach the far end of the approach, the fine ones resolve its last
     centimetres.
+
+    With `entry`, `d` is the heading of the forks once inside and follows the features as
+    it is: which of the two entries to take.
     """
 
-    def __init__(self, *, scales: tuple[float, ...]) -> None:
+    def __init__(self, *, scales: tuple[float, ...], entry: bool = False) -> None:
         super().__init__()
         self.scales = scales
+        self.entry = entry
 
     @override
     def forward(self, pose: Tensor) -> Tensor:
@@ -253,6 +257,7 @@ class GoalAxis(Module):
                 cos.square() - sin.square(),
                 2 * cos * sin,
                 valid,
+                *([direction] if self.entry else []),
             ],
             dim=-1,
         )
