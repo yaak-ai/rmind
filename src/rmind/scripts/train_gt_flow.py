@@ -118,7 +118,7 @@ def main() -> None:
         return ((goal - hall.gaps(state[rows], end)).clamp_min(0) / args.margin).mean()
 
     def own_too_close() -> torch.Tensor:
-        """The same where a policy drove: for a chunk this policy draws there, against the whole margin."""
+        """The same where a policy drove: for a chunk this policy draws there, against the margin or the gap it has already."""
         rows = torch.randint(len(own_x), (NEAR_BATCH,), device="cuda")
         seen, steps = own_x[rows], 4
         with torch.no_grad():
@@ -131,8 +131,11 @@ def main() -> None:
                 chunk += averaged(told) / steps
             chunk = chunk.view(len(rows), *y.shape[1:]) * scale
         _, end = predict(model, seen, chunk, LATE)
-        gaps = hall.gaps(own_state[rows], end)
-        return ((args.margin - gaps).clamp_min(0) / args.margin).mean()
+        here = hall.clearance(own_state[rows, :3]).amin(-1, keepdim=True)
+        goal = here.clamp(0, args.margin)
+        return (
+            (goal - hall.gaps(own_state[rows], end)).clamp_min(0) / args.margin
+        ).mean()
 
     for step in range(1, args.steps + 1):
         batch = train_rows[torch.randint(len(train_rows), (args.batch,), device="cuda")]
