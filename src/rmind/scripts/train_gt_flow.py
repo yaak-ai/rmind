@@ -71,10 +71,11 @@ def main() -> None:
         # the demonstrated ways' gaps; only where one is this small can a chunk reach the margin
         shown = torch.cat([
             hall.gaps(*pair)
-            for pair in zip(state.split(65_536), y.split(65_536), strict=True)
+            for pair in zip(state.split(8192), y.split(8192), strict=True)
         ])
         near = (shown.amin(-1) < NEAR_M).nonzero()[:, 0]
         near_train, near_val = near[~val[near]], near[val[near]]
+        torch.cuda.empty_cache()
         logger.info("near the hall", windows=len(near), of=len(x))
     if args.own:
         own = np.load(args.own)
