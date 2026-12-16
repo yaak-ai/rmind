@@ -84,6 +84,13 @@ def main() -> None:
         help="the measured drive wheel angle (`linde/wheel_angle`) as an input",
     )
     parser.add_argument(
+        "--pose-noise",
+        nargs=2,
+        metavar=("M", "DEG"),
+        help="train on wrong poses of the pallet and its goal, with standard deviations "
+        "up to these (0.1 4)",
+    )
+    parser.add_argument(
         "--passes",
         type=float,
         help="train this many passes over the windows instead of the preset's steps",
@@ -133,6 +140,7 @@ def main() -> None:
         "--goal-heading",
         *([f"--fork-entry={arguments.fork_entry}"] if arguments.fork_entry else []),
         *(["--wheel-angle"] if arguments.wheel_angle else []),
+        *(["--pose-noise", *arguments.pose_noise] if arguments.pose_noise else []),
         f"--config-dir={config}",
         f"--table-cache={tables}",
         *(

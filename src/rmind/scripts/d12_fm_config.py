@@ -128,5 +128,19 @@ def configure_wheel_angle(config: DictConfig) -> None:
         config.wandb.tags += ["wheel_angle"]
 
 
+def configure_pose_noise(
+    config: DictConfig, *, max_std_m: float, max_std_deg: float
+) -> None:
+    """Train on wrong poses of the pallet and its goal (`PoseNoise`)."""
+    paths = config.model.input_transform._args_[0].paths.continuous
+    config.trainer.callbacks.append({
+        "_target_": "rmind.data.d12_pose_noise.PoseNoise",
+        "columns": [paths.relative_ego_pos[-1], paths.relative_dropoff_pos[-1]],
+        "max_std_m": max_std_m,
+        "max_std_deg": max_std_deg,
+    })
+    config.wandb.tags += [f"pose_noise:{max_std_m}m_{max_std_deg}deg"]
+
+
 def dataset_overrides(layout: str) -> list[str]:
     return ["datamodule=palletjack/d12_fm_backward"] if layout == "backward" else []
