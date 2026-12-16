@@ -87,8 +87,8 @@ def main() -> None:
         "--pose-noise",
         nargs=2,
         metavar=("M", "DEG"),
-        help="train on wrong poses of the pallet and its goal, with standard deviations "
-        "up to these (0.1 4)",
+        help="train on wrong poses of the pallet, with standard deviations up to these "
+        "(0.1 4)",
     )
     parser.add_argument(
         "--passes",

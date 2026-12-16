@@ -73,8 +73,8 @@ def main(argv: list[str] | None = None) -> pl.Trainer | None:
         nargs=2,
         type=float,
         metavar=("M", "DEG"),
-        help="with --goal-heading: train on wrong poses of the pallet and its goal, with "
-        "standard deviations up to these",
+        help="with --goal-heading: train on wrong poses of the pallet, with standard "
+        "deviations up to these",
     )
     parser.add_argument(
         "--config-dir",
