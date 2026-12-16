@@ -16,6 +16,7 @@ from hydra.utils import instantiate
 from omegaconf import OmegaConf
 
 from rmind.data.d12 import (
+    HALL_DISTANCES,
     MCAP_FILE,
     RAW_HZ,
     D12EpisodeWindower,
@@ -50,8 +51,8 @@ def inspect_job(  # ruff: ignore[too-many-arguments]
     positioner: DuckDBStage,
     windower: D12EpisodeWindower,
     cameras: tuple[str, ...],
-) -> tuple[dict[str, Any], np.ndarray]:
-    """One job's audit entry and raw actions.
+) -> tuple[dict[str, Any], np.ndarray, np.ndarray | None]:
+    """One job's audit entry, raw actions and, where read, distances to the hall.
 
     Raises:
         ValueError: if its actions or images are unusable.
@@ -87,7 +88,8 @@ def inspect_job(  # ruff: ignore[too-many-arguments]
         "action_shape": list(samples["traction"].to_numpy().shape[1:]),
         "mcap_bytes": (job / MCAP_FILE).stat().st_size,
     }
-    return audit, actions
+    hall = np.stack(rows[HALL_DISTANCES].to_list()) if HALL_DISTANCES in rows else None
+    return audit, actions, hall
 
 
 def declared_mast_range(meta: Path) -> dict[str, tuple[float, float]]:
@@ -181,7 +183,7 @@ def main(argv: list[str] | None = None) -> None:
         "mast": mast_range or (masts.pop()._asdict() if masts else None),
         "jobs": [],
     }
-    train_actions = []
+    train_actions, train_hall = [], []
     for split, jobs in splits.items():
         stages = config.datamodule[split].dataset.samples.pipeline.functions
         builder, positioner, windower = (
@@ -199,16 +201,24 @@ def main(argv: list[str] | None = None) -> None:
         with ProcessPoolExecutor(
             arguments.workers, mp_context=get_context("forkserver")
         ) as pool:
-            for audit, actions in pool.map(inspect, jobs):
+            for audit, actions, hall in pool.map(inspect, jobs):
                 manifest["jobs"].append(audit)
                 if split == "train":
                     train_actions.append(actions)
+                    if hall is not None:
+                        train_hall.append(hall)
                 sys.stdout.write(json.dumps(audit) + "\n")
     actions = np.concatenate(train_actions).astype(np.float64)
     statistics = {
         "action_mean": actions.mean(axis=0).tolist(),
         "action_std": actions.std(axis=0).clip(1e-3).tolist(),
     }
+    if train_hall:
+        hall = np.concatenate(train_hall).astype(np.float64)
+        statistics |= {
+            "hall_distances_mean": hall.mean(axis=0).tolist(),
+            "hall_distances_std": hall.std(axis=0).clip(1e-3).tolist(),
+        }
     manifest.update(statistics)
     manifest["action_horizon"] = arguments.horizon
     manifest["camera_layout"] = arguments.camera_layout

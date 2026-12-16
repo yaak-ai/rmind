@@ -63,7 +63,6 @@ RTC_FM_HEAD: dict[str, object] = {
 RTC_FM_INFERENCE_STEPS = 5
 
 FORK_ENTRY: tuple[str, ...] = ("always", "until-lift")
-HALL_DISTANCES_DIM = 48  # 24 distances and their exponentials
 
 
 def configure_cameras(config: DictConfig, layout: str) -> None:
@@ -123,12 +122,20 @@ def configure_wheel_angle(config: DictConfig) -> None:
         _add_observation(config, "wheel_angle", 1)
 
 
-def configure_hall_distances(config: DictConfig, directory: Path) -> None:
+def configure_hall_distances(
+    config: DictConfig, directory: Path, *, mean: list[float], std: list[float]
+) -> None:
     """Add the distances to the hall (`rmind.data.d12.HALL_DISTANCES`), precomputed in
-    `directory`, as one more observation token."""
+    `directory`, as one more observation token. Standardized: nearly all of them stand at
+    their limit nearly always, and that constant would drown the rest."""
     with open_dict(config):
         config.hall_distances = str(directory.resolve())
-        _add_observation(config, "hall_distances", HALL_DISTANCES_DIM)
+        _add_observation(config, "hall_distances", len(mean))
+        embedding = config.observation_embeddings.hall_distances
+        embedding._args_ = [
+            {"_target_": "rmind.components.norm.Standardize", "mean": mean, "std": std},
+            *embedding._args_,
+        ]
 
 
 def _add_observation(config: DictConfig, name: str, width: int) -> None:

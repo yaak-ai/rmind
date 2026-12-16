@@ -136,7 +136,12 @@ def main(argv: list[str] | None = None) -> pl.Trainer | None:
     if arguments.wheel_angle:
         configure_wheel_angle(config)
     if arguments.hall_distances:
-        configure_hall_distances(config, arguments.hall_distances)
+        configure_hall_distances(
+            config,
+            arguments.hall_distances,
+            mean=list(statistics.hall_distances_mean),
+            std=list(statistics.hall_distances_std),
+        )
     if "data_root" in audit:
         config.paths.d12 = audit["data_root"]
     if arguments.table_cache:

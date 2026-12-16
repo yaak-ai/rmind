@@ -129,6 +129,25 @@ class Normalize(Module):
 
 
 @final
+class Standardize(Module):
+    """Zero mean and unit spread per feature of the last dimension, by fixed statistics."""
+
+    mean: Tensor
+    std: Tensor
+
+    @validate_call
+    def __init__(self, *, mean: tuple[float, ...], std: tuple[float, ...]) -> None:
+        super().__init__()
+
+        self.register_buffer("mean", torch.tensor(mean))
+        self.register_buffer("std", torch.tensor(std))
+
+    @override
+    def forward(self, input: Tensor) -> Tensor:
+        return (input - self.mean) / self.std
+
+
+@final
 class ImageNormalize(Module):
     """Per-channel image normalization with pre-registered GPU buffers.
 
