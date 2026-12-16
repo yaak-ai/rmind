@@ -4,6 +4,8 @@ from copy import deepcopy
 
 from omegaconf import DictConfig, OmegaConf, open_dict
 
+from rmind.data.d12 import TURNING_POSE
+
 GOAL_AXIS_SCALES = (0.1, 1.0, 5.0)  # 1 / m
 
 CAMERA_LAYOUTS: dict[str, tuple[str, ...]] = {
@@ -118,14 +120,30 @@ def configure_wheel_angle(config: DictConfig) -> None:
     """Add the measured drive wheel angle as one more observation token."""
     with open_dict(config):
         config.include_wheel_angle = True
-        paths = config.model.input_transform._args_[0].paths.continuous
-        paths.wheel_angle = ["data", "wheel_angle"]
-        config.observations.wheel_angle = ["continuous", "wheel_angle"]
-        embeddings = config.observation_embeddings
-        embeddings.wheel_angle = embeddings.fork_height
-        embeddings.wheel_angle._args_[0].in_features = 1
-        config.num_observations += 1
-        config.wandb.tags += ["wheel_angle"]
+        embedding = deepcopy(config.observation_embeddings.fork_height)
+        embedding._args_[0].in_features = 1
+        _add_observation(config, "wheel_angle", embedding)
+
+
+def configure_turning_pose(config: DictConfig) -> None:
+    """Add the pose in which the truck turns round before the goal
+    (`rmind.data.d12.TURNING_POSE`) as one more observation token, through the goals'
+    `GoalAxis` with the heading as it is: call after `configure_goal_heading`."""
+    with open_dict(config):
+        config.include_turning_pose = True
+        embedding = deepcopy(config.relative_position_embedding)
+        embedding._args_[0].entry = True
+        embedding._args_[1].in_features += 2
+        _add_observation(config, TURNING_POSE, embedding)
+
+
+def _add_observation(config: DictConfig, name: str, embedding: DictConfig) -> None:
+    """One more token per frame from the data column `name`."""
+    config.model.input_transform._args_[0].paths.continuous[name] = ["data", name]
+    config.observations[name] = ["continuous", name]
+    config.observation_embeddings[name] = embedding
+    config.num_observations += 1
+    config.wandb.tags += [name]
 
 
 def dataset_overrides(layout: str) -> list[str]:

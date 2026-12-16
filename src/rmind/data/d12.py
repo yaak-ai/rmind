@@ -44,6 +44,8 @@ Observations (model inputs, not targets):
     relative_dropoff_pose_m         its centre instead of its tag
     relative_pallet_entry_pose_m    the centre with the heading of the forks inside it
     relative_pallet_entry_until_lift_pose_m   the same, and 1 until the first lift
+    relative_turning_pose_m   where the truck turns round before the goal; optional, see
+                              `TURNING_POSE`
 
 The two `relative_*` tokens are the intention (see the constants block). This
 module does NOT compute them: it emits the WORLD-frame ego pose, live pallet
@@ -146,6 +148,16 @@ SIGNALS: Final = {
 # optional input (`include_wheel_angle`): the MEASURED drive wheel angle, + = left, about
 # +-90 deg at full lock; `steering` is the command
 WHEEL_ANGLE: Final = {"wheel_angle": Signal("linde/wheel_angle", "angle_deg", 1 / 90)}
+
+# optional input (`include_turning_pose`): [fwd m, lat m, cos, sin, shown] of the pose in
+# which the truck last changes from drive end first to forks first with the pallet up,
+# before the goal. Shown while the forks are above 300 mm and until the truck has turned:
+# drives forks first faster than `TURNED_KMH` after `TURN_OUT_M` drive end first. All
+# zeros otherwise and in a drive without such a turn. Training reads it from the recorded
+# drive; a planner's route gives it at inference. The same rule as `turn_ahead` in
+# cradle's `ml1023_sim_pick_drop/gt/inputs.py`.
+TURNING_POSE: Final = "relative_turning_pose_m"
+TURN_OUT_M, TURNED_KMH = 0.3, 0.18
 
 # alternative traction sources, selectable with --traction-source
 TRACTION_SOURCES: Final = {
@@ -390,6 +402,7 @@ def row_table(
     max_skew_s: float,
     include_fork_height: bool = False,
     include_wheel_angle: bool = False,
+    include_turning_pose: bool = False,
 ) -> pl.DataFrame:
     """One row per reference-camera frame: frame indices, signals, WORLD positions.
 
@@ -458,11 +471,44 @@ def row_table(
     if include_fork_height:
         table = join_fork_height(table, read_fork_height(job_dir))
 
-    return (
+    table = (
         _drop_invalid(table, validity)
         .rename({"frame_idx": f"{reference}/frame_idx"})
         .with_columns(lifted=pl.col("fork_above_300").cum_max())
     )
+    if include_turning_pose:
+        table = table.with_columns(pl.Series(TURNING_POSE, turning_pose(table)))
+    return table
+
+
+def turning_pose(table: pl.DataFrame) -> np.ndarray:
+    """`TURNING_POSE` of every row of a whole job, (rows, 5)."""
+    x, y, heading, speed = (
+        table[name].to_numpy().astype(np.float64)
+        for name in ("ego_x", "ego_y", "ego_heading", "speed")
+    )
+    cos, sin = np.cos(np.radians(heading)), np.sin(np.radians(heading))
+    up = table["fork_above_300"].to_numpy().astype(bool)
+    out = -(np.diff(x, prepend=x[0]) * cos + np.diff(y, prepend=y[0]) * sin)
+    far = np.cumsum(np.where(up, out.clip(0), 0)) > TURN_OUT_M
+    turned = np.maximum.accumulate(up & far & (speed > TURNED_KMH))
+    pose = np.zeros((len(table), 5), dtype=np.float32)
+    if turned.any():
+        at = np.flatnonzero(speed[: turned.argmax()] < 0)[-1]
+        dx, dy = x[at] - x, y[at] - y
+        angle = np.radians(heading[at] - heading)
+        pose[:] = np.stack(
+            [
+                cos * dx + sin * dy,
+                cos * dy - sin * dx,
+                np.cos(angle),
+                np.sin(angle),
+                np.ones_like(x),
+            ],
+            axis=-1,
+        )
+        pose[~up | turned] = 0
+    return pose
 
 
 def read_fork_height(job_dir: Path) -> pl.DataFrame | None:
@@ -756,7 +802,9 @@ def episodes(
     ]
     history += [name for name in WHEEL_ANGLE if name in table.columns]
     chunked = list(ACTIONS) if horizon > 1 else []
-    lists = [c for c in (*POSITIONS, GOAL, "fork_height") if c in table.columns]
+    lists = [
+        c for c in (*POSITIONS, GOAL, "fork_height", TURNING_POSE) if c in table.columns
+    ]
 
     def gather(column: str, n: int) -> np.ndarray:
         values = table[column]
@@ -814,6 +862,7 @@ class D12RowTableBuilder:
         max_skew_s: float = 1.0,
         include_fork_height: bool = False,
         include_wheel_angle: bool = False,
+        include_turning_pose: bool = False,
         cache: Path | None = None,
     ) -> None:
         if reference not in cameras:
@@ -829,6 +878,7 @@ class D12RowTableBuilder:
         self._max_skew_s = max_skew_s
         self._include_fork_height = include_fork_height
         self._include_wheel_angle = include_wheel_angle
+        self._include_turning_pose = include_turning_pose
         self._cache = cache
 
     @validate_call
@@ -854,6 +904,7 @@ class D12RowTableBuilder:
             self._max_skew_s,
             self._include_fork_height,
             self._include_wheel_angle,
+            self._include_turning_pose,
         )
         digest = hashlib.sha256(repr(parameters).encode())
         for path in (
@@ -875,6 +926,7 @@ class D12RowTableBuilder:
             max_skew_s=self._max_skew_s,
             include_fork_height=self._include_fork_height,
             include_wheel_angle=self._include_wheel_angle,
+            include_turning_pose=self._include_turning_pose,
         ).with_columns(pl.lit(job_dir.name).alias("input_id"))
 
         logger.info(

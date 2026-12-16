@@ -84,6 +84,12 @@ def main() -> None:
         help="the measured drive wheel angle (`linde/wheel_angle`) as an input",
     )
     parser.add_argument(
+        "--turning-pose",
+        action="store_true",
+        help="where the truck turns round before the goal, as an input while the pallet is "
+        "carried and until it has turned",
+    )
+    parser.add_argument(
         "--standing-start",
         type=int,
         help="train also on a truck that has stood for this many raw frames (30 Hz) "
@@ -126,6 +132,8 @@ def main() -> None:
         f"--config-dir={config}",
         f"--table-cache={tables}",
         "+frame_repeat=3",
+        # the same row tables as the training's
+        *(["+include_turning_pose=true"] if arguments.turning_pose else []),
     ])
     prepared = time.monotonic()
     audit = json.loads((output / "audit.json").read_text())
@@ -139,6 +147,7 @@ def main() -> None:
         "--goal-heading",
         *([f"--fork-entry={arguments.fork_entry}"] if arguments.fork_entry else []),
         *(["--wheel-angle"] if arguments.wheel_angle else []),
+        *(["--turning-pose"] if arguments.turning_pose else []),
         f"--config-dir={config}",
         f"--table-cache={tables}",
         *(

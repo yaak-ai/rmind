@@ -19,7 +19,7 @@ from typing import Final, NotRequired, Self, TypedDict
 import torch
 from torch import Tensor
 
-from rmind.data.d12 import WHEEL_ANGLE
+from rmind.data.d12 import TURNING_POSE, WHEEL_ANGLE
 from rmind.models.patch_policy_continuous import PatchPolicyContinuous
 
 GOAL_SCALE_M: Final = 10.0
@@ -39,6 +39,10 @@ class D12Observations(TypedDict):
     pallet: Tensor  # (b, t, 3) its centre, yaw of its +x
     dropoff: Tensor  # (b, t, 3) where the pallet's CENTRE shall end up, yaw of its +x
     wheel_angle: NotRequired[Tensor]  # (b, t) deg, measured, + = left; `--wheel-angle`
+    # (b, t, 3) the fork end where the planned route turns round before the goal, and
+    # (b, t) bool, the pallet is carried and the truck has yet to turn; `--turning-pose`
+    turn: NotRequired[Tensor]
+    turn_ahead: NotRequired[Tensor]
     # (b, t) world yaw of the forks once inside the pallet: its own or the opposite one;
     # `--fork-entry`
     entry_yaw: NotRequired[Tensor]
@@ -145,6 +149,10 @@ class D12Policy:
         if "wheel_angle" in self.model.observations:
             angle = observations["wheel_angle"].to(device, torch.float32)
             batch["data"]["wheel_angle"] = angle * WHEEL_ANGLE["wheel_angle"].scale
+        if TURNING_POSE in self.model.observations:
+            turn = relative_pose(state["ego"], observations["turn"].to(state["ego"]))
+            shown = observations["turn_ahead"].to(turn)[..., None]
+            batch["data"][TURNING_POSE] = shown * turn
         features = self.model.features(batch)[:, -1]
         actions = self.model.fm_sample(features, x0=noise)
         return (actions * self.model.action_std + self.model.action_mean).clamp(-1, 1)
