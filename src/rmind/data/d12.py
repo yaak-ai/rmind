@@ -229,6 +229,7 @@ SETDOWN_MARGIN_S: Final = 2.0
 # taken over while rolling has 0.4 to 2.5; above MAX_SPEED it is the jolt of the simulator
 # placing a standing truck, which fades within 0.3 s
 STANDING_SPEED: Final = 0.1
+AT_REST: Final = -0.01  # policies see 0 to this; 0 is a bin edge of the speed tokenizer
 MAX_SPEED: Final = 4.0
 JOLT_ROWS: Final = RAW_HZ // 2
 
@@ -690,7 +691,8 @@ def episodes(
     before the job begins, as it does when a policy takes over: those rows repeat the
     first one, and their chunks are the first row's, the expert driving off. A job that
     begins rolling gets none. Clips that show the jolt of a simulated truck being placed
-    are left out.
+    are left out. A standing truck's speed is 0 in every other clip and `AT_REST` in the
+    rest: the recorded sign tells where it is about to go, which no policy can know.
 
     Raises:
         ValueError: if the job is too short for one episode.
@@ -714,8 +716,7 @@ def episodes(
     if standing_start:
         speed = table["speed"].to_numpy().copy()
         if abs(speed[0]) > MAX_SPEED:
-            speed[0], speed[1:JOLT_ROWS] = 0, np.nan
-            table = table.with_columns(speed=speed)
+            speed[1:JOLT_ROWS] = np.nan
         elif abs(speed[0]) > STANDING_SPEED:
             standing_start = 0
     starts = np.arange(-standing_start, len(table) - span + 1, stride)
@@ -771,6 +772,10 @@ def episodes(
         array = gather(column, episode_length).astype(
             np.int32 if column.endswith("frame_idx") else np.float32
         )
+        if standing_start and column == "speed":
+            stands = starts[:, None] + step * np.arange(episode_length) <= 0
+            at_rest = AT_REST * (starts[:, None] // frame_repeat % 2)
+            array = np.where(stands, at_rest, array).astype(np.float32)
         columns[column] = pl.Series(column, array, pl.Array(dtype, episode_length))
     for column in chunked:
         if action_step is None:
