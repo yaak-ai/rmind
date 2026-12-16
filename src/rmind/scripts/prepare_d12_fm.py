@@ -10,12 +10,14 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import polars as pl
 from hydra import compose, initialize_config_dir
 from hydra.utils import instantiate
 from omegaconf import OmegaConf
 
 from rmind.data.d12 import (
     MCAP_FILE,
+    RAW_HZ,
     D12EpisodeWindower,
     D12RowTableBuilder,
     DuckDBStage,
@@ -25,6 +27,19 @@ from rmind.data.d12 import (
 from rmind.scripts.d12_fm_config import configure_cameras, dataset_overrides
 
 ACTION_ORDER = ["traction", "steering", "fork1"]
+MAX_LOST_PICTURES = 2  # per simulated job; one shifts the actions after it by 0.1 s
+
+
+def lost_pictures(job: Path, rows: pl.DataFrame, camera: str) -> int:
+    """How many pictures the simulator dropped: `frame_idx` counts those that exist, so a
+    lost one shows only as time (`log_time`) that the frames do not account for."""
+    repeat = json.loads((job / "sim_job.json").read_text()).get("frame_repeat", 1)
+    span = rows.select(
+        pl.col("log_time", f"{camera}/frame_idx").last()
+        - pl.col("log_time", f"{camera}/frame_idx").first()
+    )
+    time, frames = span.row(0)
+    return round((time.total_seconds() * RAW_HZ - frames) / repeat)
 
 
 def inspect_job(  # ruff: ignore[too-many-arguments]
@@ -47,6 +62,11 @@ def inspect_job(  # ruff: ignore[too-many-arguments]
     if not np.isfinite(actions).all():  # a null reads as NaN
         msg = f"null or nonfinite actions in {job}"
         raise ValueError(msg)
+    if (job / "sim_job.json").is_file():
+        lost = lost_pictures(job, rows, cameras[0])
+        if lost > MAX_LOST_PICTURES:
+            msg = f"{job} lost {lost} pictures, at most {MAX_LOST_PICTURES} are allowed"
+            raise ValueError(msg)
     for camera in cameras:
         directory = job / camera / "frames/256x144"
         indices = np.unique(samples[f"{camera}/frame_idx"].to_numpy())
