@@ -84,6 +84,12 @@ def main() -> None:
         help="the measured drive wheel angle (`linde/wheel_angle`) as an input",
     )
     parser.add_argument(
+        "--standing-start",
+        type=int,
+        help="train also on a truck that has stood for this many raw frames (30 Hz) "
+        "before each job; the steps of --passes do not count these windows",
+    )
+    parser.add_argument(
         "--passes",
         type=float,
         help="train this many passes over the windows instead of the preset's steps",
@@ -144,6 +150,16 @@ def main() -> None:
             ]
         ),
         *preset,
+        *(
+            [
+                (
+                    "+datamodule.train.dataset.samples.pipeline.functions.2.func"
+                    f".standing_start={arguments.standing_start}"
+                )
+            ]
+            if arguments.standing_start
+            else []
+        ),
         f"+wandb.name={arguments.name}",
         "+wandb.group=ml1023-fast",
         *arguments.overrides,

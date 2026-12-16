@@ -225,6 +225,13 @@ RAW_HZ: Final = 30
 SETDOWN_LEVER: Final = 0.2  # fork1 below -this: lowering
 SETDOWN_MARGIN_S: Final = 2.0
 
+# `episodes(standing_start=...)`, km/h: a standing truck's first speed is below 0.05, one
+# taken over while rolling has 0.4 to 2.5; above MAX_SPEED it is the jolt of the simulator
+# placing a standing truck, which fades within 0.3 s
+STANDING_SPEED: Final = 0.1
+MAX_SPEED: Final = 4.0
+JOLT_ROWS: Final = RAW_HZ // 2
+
 # what the cameras see of the simulated truck: `sim_job.json: truck` (none, real, ...), or
 # by name prefix for the jobs converted before it was recorded
 TRUCK_LOOKS: Final = {"v2f10": "none", "dg5": "none", "dg6": "none", "v2b": "mesh"}
@@ -647,6 +654,7 @@ def episodes(
     require_contiguous: bool = False,
     frame_repeat: int = 1,
     setdown_weight: int = 1,
+    standing_start: int = 0,
 ) -> pl.DataFrame:
     """Sliding windows over a positioned row table, on the RAW frame grid.
 
@@ -678,12 +686,21 @@ def episodes(
     out) is ~1-2 s of a ~75 s job, and the policy otherwise learns its duration
     instead of when it is done.
 
+    `standing_start > 0` adds the clips of a truck that has stood for that many rows
+    before the job begins, as it does when a policy takes over: those rows repeat the
+    first one, and their chunks are the first row's, the expert driving off. A job that
+    begins rolling gets none. Clips that show the jolt of a simulated truck being placed
+    are left out.
+
     Raises:
         ValueError: if the job is too short for one episode.
     """
     clip = episode_length + horizon - 1
     if action_step is not None and action_step < 1:
         message = "action_step must be positive"
+        raise ValueError(message)
+    if standing_start and action_step is None:
+        message = "standing_start needs action_step"
         raise ValueError(message)
     span = (
         (clip - 1) * step + 1
@@ -694,20 +711,28 @@ def episodes(
         msg = f"{len(table)} usable frames < one clip of {span} raw frames"
         raise ValueError(msg)
 
-    starts = np.arange(0, len(table) - span + 1, stride)
+    if standing_start:
+        speed = table["speed"].to_numpy().copy()
+        if abs(speed[0]) > MAX_SPEED:
+            speed[0], speed[1:JOLT_ROWS] = 0, np.nan
+            table = table.with_columns(speed=speed)
+        elif abs(speed[0]) > STANDING_SPEED:
+            standing_start = 0
+    starts = np.arange(-standing_start, len(table) - span + 1, stride)
+    if standing_start:
+        rows = np.maximum(starts[:, None] + step * np.arange(episode_length), 0)
+        starts = starts[np.isfinite(speed[rows]).all(axis=1)]
     if require_contiguous:
         frame_indices = table[f"{cameras[0]}/frame_idx"].to_numpy()
-        starts = starts[
-            frame_indices[starts + span - 1] - frame_indices[starts] == span - 1
-        ]
+        first, last = np.maximum(starts, 0), starts + span - 1
+        starts = starts[frame_indices[last] - frame_indices[first] == last - first]
         if not len(starts):
             message = "no contiguous action windows remain"
             raise ValueError(message)
     if frame_repeat > 1:
         fresh = table[f"{cameras[0]}/frame_idx"].to_numpy() % frame_repeat == 0
-        starts = starts[
-            fresh[starts[:, None] + step * np.arange(episode_length)].all(axis=1)
-        ]
+        rows = np.maximum(starts[:, None] + step * np.arange(episode_length), 0)
+        starts = starts[fresh[rows].all(axis=1)]
         if not len(starts):
             message = "no clips on fresh frames remain"
             raise ValueError(message)
@@ -736,7 +761,7 @@ def episodes(
     def gather(column: str, n: int) -> np.ndarray:
         values = table[column]
         array = np.stack(values.to_list()) if column in lists else values.to_numpy()
-        return array[starts[:, None] + step * np.arange(n)]
+        return array[np.maximum(starts[:, None] + step * np.arange(n), 0)]
 
     columns: dict[str, pl.Series] = {
         "input_id": pl.Series("input_id", [input_id] * len(starts), pl.String())
@@ -751,11 +776,8 @@ def episodes(
         if action_step is None:
             array = gather(column, clip).astype(np.float32)
         else:
-            indices = (
-                starts[:, None, None]
-                + step * np.arange(episode_length)[None, :, None]
-                + action_step * np.arange(horizon)[None, None, :]
-            )
+            rows = np.maximum(starts[:, None] + step * np.arange(episode_length), 0)
+            indices = rows[..., None] + action_step * np.arange(horizon)
             array = table[column].to_numpy()[indices].astype(np.float32)
         columns[column] = pl.Series(
             column, array, pl.Array(pl.Float32(), array.shape[1:])
@@ -929,6 +951,7 @@ class D12EpisodeWindower:
         require_contiguous: bool = False,
         frame_repeat: int = 1,
         setdown_weight: int = 1,
+        standing_start: int = 0,
     ) -> None:
         self._cameras = cameras
         self._episode_length = episode_length
@@ -939,6 +962,7 @@ class D12EpisodeWindower:
         self._require_contiguous = require_contiguous
         self._frame_repeat = frame_repeat
         self._setdown_weight = setdown_weight
+        self._standing_start = standing_start
 
     @validate_call
     def __call__(self, *, frames: InstanceOf[pl.DataFrame]) -> pl.DataFrame:
@@ -953,6 +977,7 @@ class D12EpisodeWindower:
             require_contiguous=self._require_contiguous,
             frame_repeat=self._frame_repeat,
             setdown_weight=self._setdown_weight,
+            standing_start=self._standing_start,
         )
         logger.info("windowed d12 episodes", episodes=len(samples))
 
