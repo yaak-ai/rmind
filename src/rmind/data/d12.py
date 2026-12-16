@@ -44,6 +44,8 @@ Observations (model inputs, not targets):
     relative_dropoff_pose_m         its centre instead of its tag
     relative_pallet_entry_pose_m    the centre with the heading of the forks inside it
     relative_pallet_entry_until_lift_pose_m   the same, and 1 until the first lift
+    hall_distances        how far the truck is from the hall all round; optional, computed
+                          beforehand per `rtls/pose` sample (see `HALL_DISTANCES`)
 
 The two `relative_*` tokens are the intention (see the constants block). This
 module does NOT compute them: it emits the WORLD-frame ego pose, live pallet
@@ -146,6 +148,12 @@ SIGNALS: Final = {
 # optional input (`include_wheel_angle`): the MEASURED drive wheel angle, + = left, about
 # +-90 deg at full lock; `steering` is the command
 WHEEL_ANGLE: Final = {"wheel_angle": Signal("linde/wheel_angle", "angle_deg", 1 / 90)}
+
+# optional input (`hall_distances`, a folder with one `<job>.parquet` each): 24 distances
+# from the truck to the hall's map and their exponentials, per `rtls/pose` sample. Written
+# by cradle's `ml1023_sim_pick_drop/tools/hall_distances.py` with the function that its
+# driving test calls, so the map and the definition stay there.
+HALL_DISTANCES: Final = "hall_distances"
 
 # alternative traction sources, selectable with --traction-source
 TRACTION_SOURCES: Final = {
@@ -383,6 +391,7 @@ def row_table(
     max_skew_s: float,
     include_fork_height: bool = False,
     include_wheel_angle: bool = False,
+    hall_distances: Path | None = None,
 ) -> pl.DataFrame:
     """One row per reference-camera frame: frame indices, signals, WORLD positions.
 
@@ -450,6 +459,8 @@ def row_table(
     table = _world_positions(table, topics, job_dir)
     if include_fork_height:
         table = join_fork_height(table, read_fork_height(job_dir))
+    if hall_distances:
+        table = join_hall_distances(table, hall_distances / f"{job_dir.name}.parquet")
 
     return (
         _drop_invalid(table, validity)
@@ -511,6 +522,21 @@ def join_fork_height(table: pl.DataFrame, height: pl.DataFrame | None) -> pl.Dat
             valid.cast(pl.Float32),
         ).alias("fork_height")
     ).drop("height_m", "sigma_m", "valid")
+
+
+def join_hall_distances(table: pl.DataFrame, path: Path) -> pl.DataFrame:
+    """Add `HALL_DISTANCES` at each row's ego pose.
+
+    Raises:
+        ValueError: if the file was computed from other poses than the job's.
+    """
+    pose = ["ego_x", "ego_y", "ego_heading"]
+    distances = pl.read_parquet(path).rename({name: f"{name}_hall" for name in pose})
+    joined = table.join_asof(distances, on="log_time", strategy="nearest")
+    if any(not joined[name].equals(joined[f"{name}_hall"]) for name in pose):
+        msg = f"{path} was not computed from this job's poses"
+        raise ValueError(msg)
+    return joined.drop(f"{name}_hall" for name in pose)
 
 
 def _read_dropoff(job_dir: Path) -> pl.DataFrame:
@@ -731,7 +757,11 @@ def episodes(
     ]
     history += [name for name in WHEEL_ANGLE if name in table.columns]
     chunked = list(ACTIONS) if horizon > 1 else []
-    lists = [c for c in (*POSITIONS, GOAL, "fork_height") if c in table.columns]
+    lists = [
+        c
+        for c in (*POSITIONS, GOAL, "fork_height", HALL_DISTANCES)
+        if c in table.columns
+    ]
 
     def gather(column: str, n: int) -> np.ndarray:
         values = table[column]
@@ -792,6 +822,7 @@ class D12RowTableBuilder:
         max_skew_s: float = 1.0,
         include_fork_height: bool = False,
         include_wheel_angle: bool = False,
+        hall_distances: Path | None = None,
         cache: Path | None = None,
     ) -> None:
         if reference not in cameras:
@@ -807,6 +838,7 @@ class D12RowTableBuilder:
         self._max_skew_s = max_skew_s
         self._include_fork_height = include_fork_height
         self._include_wheel_angle = include_wheel_angle
+        self._hall_distances = hall_distances
         self._cache = cache
 
     @validate_call
@@ -840,6 +872,11 @@ class D12RowTableBuilder:
             job_dir / DROPOFF_FILE,
             *sorted(job_dir.glob("height--*.mcap")),
             *(job_dir / c / f"frame_info_{c}.txt" for c in self._cameras),
+            *(
+                [self._hall_distances / f"{job_dir.name}.parquet"]
+                if self._hall_distances
+                else []
+            ),
         ):
             digest.update(hashlib.sha256(path.read_bytes()).digest())
         return digest.hexdigest()[:16]
@@ -853,6 +890,7 @@ class D12RowTableBuilder:
             max_skew_s=self._max_skew_s,
             include_fork_height=self._include_fork_height,
             include_wheel_angle=self._include_wheel_angle,
+            hall_distances=self._hall_distances,
         ).with_columns(pl.lit(job_dir.name).alias("input_id"))
 
         logger.info(

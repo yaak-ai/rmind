@@ -1,6 +1,7 @@
 """Camera-layout configuration shared by audit and training launchers."""
 
 from copy import deepcopy
+from pathlib import Path
 
 from omegaconf import DictConfig, OmegaConf, open_dict
 
@@ -62,6 +63,7 @@ RTC_FM_HEAD: dict[str, object] = {
 RTC_FM_INFERENCE_STEPS = 5
 
 FORK_ENTRY: tuple[str, ...] = ("always", "until-lift")
+HALL_DISTANCES_DIM = 48  # 24 distances and their exponentials
 
 
 def configure_cameras(config: DictConfig, layout: str) -> None:
@@ -118,14 +120,26 @@ def configure_wheel_angle(config: DictConfig) -> None:
     """Add the measured drive wheel angle as one more observation token."""
     with open_dict(config):
         config.include_wheel_angle = True
-        paths = config.model.input_transform._args_[0].paths.continuous
-        paths.wheel_angle = ["data", "wheel_angle"]
-        config.observations.wheel_angle = ["continuous", "wheel_angle"]
-        embeddings = config.observation_embeddings
-        embeddings.wheel_angle = embeddings.fork_height
-        embeddings.wheel_angle._args_[0].in_features = 1
-        config.num_observations += 1
-        config.wandb.tags += ["wheel_angle"]
+        _add_observation(config, "wheel_angle", 1)
+
+
+def configure_hall_distances(config: DictConfig, directory: Path) -> None:
+    """Add the distances to the hall (`rmind.data.d12.HALL_DISTANCES`), precomputed in
+    `directory`, as one more observation token."""
+    with open_dict(config):
+        config.hall_distances = str(directory.resolve())
+        _add_observation(config, "hall_distances", HALL_DISTANCES_DIM)
+
+
+def _add_observation(config: DictConfig, name: str, width: int) -> None:
+    """One more token per frame from the data column `name`, embedded like the height."""
+    config.model.input_transform._args_[0].paths.continuous[name] = ["data", name]
+    config.observations[name] = ["continuous", name]
+    embeddings = config.observation_embeddings
+    embeddings[name] = embeddings.fork_height
+    embeddings[name]._args_[0].in_features = width
+    config.num_observations += 1
+    config.wandb.tags += [name]
 
 
 def dataset_overrides(layout: str) -> list[str]:

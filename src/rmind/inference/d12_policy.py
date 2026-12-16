@@ -19,7 +19,7 @@ from typing import Final, NotRequired, Self, TypedDict
 import torch
 from torch import Tensor
 
-from rmind.data.d12 import WHEEL_ANGLE
+from rmind.data.d12 import HALL_DISTANCES, WHEEL_ANGLE
 from rmind.models.patch_policy_continuous import PatchPolicyContinuous
 
 GOAL_SCALE_M: Final = 10.0
@@ -39,6 +39,8 @@ class D12Observations(TypedDict):
     pallet: Tensor  # (b, t, 3) its centre, yaw of its +x
     dropoff: Tensor  # (b, t, 3) where the pallet's CENTRE shall end up, yaw of its +x
     wheel_angle: NotRequired[Tensor]  # (b, t) deg, measured, + = left; `--wheel-angle`
+    # (b, t, 48) cradle's `gt/inputs.py: hall_distances` of `ego`; `--hall-distances`
+    hall_distances: NotRequired[Tensor]
     # (b, t) world yaw of the forks once inside the pallet: its own or the opposite one;
     # `--fork-entry`
     entry_yaw: NotRequired[Tensor]
@@ -145,6 +147,10 @@ class D12Policy:
         if "wheel_angle" in self.model.observations:
             angle = observations["wheel_angle"].to(device, torch.float32)
             batch["data"]["wheel_angle"] = angle * WHEEL_ANGLE["wheel_angle"].scale
+        if HALL_DISTANCES in self.model.observations:
+            batch["data"][HALL_DISTANCES] = observations[HALL_DISTANCES].to(
+                device, torch.float32
+            )
         features = self.model.features(batch)[:, -1]
         actions = self.model.fm_sample(features, x0=noise)
         return (actions * self.model.action_std + self.model.action_mean).clamp(-1, 1)

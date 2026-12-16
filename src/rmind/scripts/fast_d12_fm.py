@@ -84,6 +84,13 @@ def main() -> None:
         help="the measured drive wheel angle (`linde/wheel_angle`) as an input",
     )
     parser.add_argument(
+        "--hall-distances",
+        type=Path,
+        metavar="DIR",
+        help="the distances to the hall all round as an input, from the files that cradle's "
+        "tools/hall_distances.py wrote there for the dataset",
+    )
+    parser.add_argument(
         "--passes",
         type=float,
         help="train this many passes over the windows instead of the preset's steps",
@@ -120,6 +127,12 @@ def main() -> None:
         f"--config-dir={config}",
         f"--table-cache={tables}",
         "+frame_repeat=3",
+        # the same row tables as the training's
+        *(
+            [f"+hall_distances={arguments.hall_distances}"]
+            if arguments.hall_distances
+            else []
+        ),
     ])
     prepared = time.monotonic()
     audit = json.loads((output / "audit.json").read_text())
@@ -133,6 +146,11 @@ def main() -> None:
         "--goal-heading",
         *([f"--fork-entry={arguments.fork_entry}"] if arguments.fork_entry else []),
         *(["--wheel-angle"] if arguments.wheel_angle else []),
+        *(
+            [f"--hall-distances={arguments.hall_distances}"]
+            if arguments.hall_distances
+            else []
+        ),
         f"--config-dir={config}",
         f"--table-cache={tables}",
         *(

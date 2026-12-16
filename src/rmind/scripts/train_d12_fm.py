@@ -25,6 +25,7 @@ from rmind.scripts.d12_fm_config import (
     RTC_FM_INFERENCE_STEPS,
     configure_cameras,
     configure_goal_heading,
+    configure_hall_distances,
     configure_wheel_angle,
     dataset_overrides,
 )
@@ -66,6 +67,13 @@ def main(argv: list[str] | None = None) -> pl.Trainer | None:
         "--wheel-angle",
         action="store_true",
         help="the measured drive wheel angle (`linde/wheel_angle`) as an input",
+    )
+    parser.add_argument(
+        "--hall-distances",
+        type=Path,
+        metavar="DIR",
+        help="the distances to the hall all round as an input, from the files that cradle's "
+        "tools/hall_distances.py wrote there for the dataset",
     )
     parser.add_argument(
         "--config-dir",
@@ -127,6 +135,8 @@ def main(argv: list[str] | None = None) -> pl.Trainer | None:
         configure_goal_heading(config, fork_entry=arguments.fork_entry)
     if arguments.wheel_angle:
         configure_wheel_angle(config)
+    if arguments.hall_distances:
+        configure_hall_distances(config, arguments.hall_distances)
     if "data_root" in audit:
         config.paths.d12 = audit["data_root"]
     if arguments.table_cache:
