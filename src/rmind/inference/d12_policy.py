@@ -42,6 +42,9 @@ class D12Observations(TypedDict):
     # (b, t) world yaw of the forks once inside the pallet: its own or the opposite one;
     # `--fork-entry`
     entry_yaw: NotRequired[Tensor]
+    # (b, t) bool, the forks have been above 300 mm since the mission's start; with
+    # `entry_yaw` for `--fork-entry until-lift`
+    lifted: NotRequired[Tensor]
 
 
 def relative_pose(ego: Tensor, target: Tensor) -> Tensor:
@@ -132,9 +135,13 @@ class D12Policy:
         if "entry_yaw" in observations:
             entry = state["pallet"].clone()
             entry[..., 2] = observations["entry_yaw"].to(device, torch.float32)
-            batch["data"]["relative_pallet_entry_pose_m"] = relative_pose(
-                state["ego"], entry
-            )
+            entry = relative_pose(state["ego"], entry)
+            batch["data"]["relative_pallet_entry_pose_m"] = entry
+            if "lifted" in observations:
+                told = 1 - observations["lifted"].to(entry)[..., None]
+                batch["data"]["relative_pallet_entry_until_lift_pose_m"] = torch.cat(
+                    [entry, told], dim=-1
+                )
         if "wheel_angle" in self.model.observations:
             angle = observations["wheel_angle"].to(device, torch.float32)
             batch["data"]["wheel_angle"] = angle * WHEEL_ANGLE["wheel_angle"].scale

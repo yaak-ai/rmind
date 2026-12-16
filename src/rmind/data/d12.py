@@ -43,6 +43,7 @@ Observations (model inputs, not targets):
     relative_pallet_centre_pose_m   the same poses in metres, uncut, the pallet's of
     relative_dropoff_pose_m         its centre instead of its tag
     relative_pallet_entry_pose_m    the centre with the heading of the forks inside it
+    relative_pallet_entry_until_lift_pose_m   the same, and 1 until the first lift
 
 The two `relative_*` tokens are the intention (see the constants block). This
 module does NOT compute them: it emits the WORLD-frame ego pose, live pallet
@@ -205,7 +206,9 @@ POSITION_DIM: Final = 2  # (forward, lateral); z/height is `fork_above_300`'s jo
 # [fwd, lat], and the `*_pose` ones [fwd, lat, cos, sin, valid] with the heading
 # relative to the ego's (zeros and valid 0 where it is unknown); `*_pose_m` in metres,
 # uncut, the pallet's of its centre instead of its tag; `relative_pallet_entry_pose_m`
-# with the heading of the forks once inside, which tells the fork entry
+# with the heading of the forks once inside, which tells the fork entry;
+# `relative_pallet_entry_until_lift_pose_m` adds a sixth value, 1 until the forks have
+# once been above 300 mm in the job (`lifted`), then 0 to its end
 POSITIONS: Final = (
     "relative_ego_pos",
     "relative_dropoff_pos",
@@ -213,6 +216,7 @@ POSITIONS: Final = (
     "relative_dropoff_pose",
     "relative_pallet_centre_pose_m",
     "relative_pallet_entry_pose_m",
+    "relative_pallet_entry_until_lift_pose_m",
     "relative_dropoff_pose_m",
 )
 
@@ -447,9 +451,11 @@ def row_table(
     if include_fork_height:
         table = join_fork_height(table, read_fork_height(job_dir))
 
-    return _drop_invalid(table, validity).rename({
-        "frame_idx": f"{reference}/frame_idx"
-    })
+    return (
+        _drop_invalid(table, validity)
+        .rename({"frame_idx": f"{reference}/frame_idx"})
+        .with_columns(lifted=pl.col("fork_above_300").cum_max())
+    )
 
 
 def read_fork_height(job_dir: Path) -> pl.DataFrame | None:

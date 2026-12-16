@@ -61,6 +61,8 @@ RTC_FM_HEAD: dict[str, object] = {
 }
 RTC_FM_INFERENCE_STEPS = 5
 
+FORK_ENTRY: tuple[str, ...] = ("always", "until-lift")
+
 
 def configure_cameras(config: DictConfig, layout: str) -> None:
     cameras = CAMERA_LAYOUTS[layout]
@@ -80,11 +82,13 @@ def configure_cameras(config: DictConfig, layout: str) -> None:
         )
 
 
-def configure_goal_heading(config: DictConfig, *, fork_entry: bool = False) -> None:
+def configure_goal_heading(
+    config: DictConfig, *, fork_entry: str | None = None
+) -> None:
     """Feed the two goal tokens the poses of the pallet's centre and of its goal, [fwd m,
-    lat m, cos, sin, valid], through `GoalAxis`; with `fork_entry` the pallet's token also
-    tells from which end the forks go in. The export names its inputs after the columns,
-    which tells inference what a model takes."""
+    lat m, cos, sin, valid], through `GoalAxis`; with `fork_entry` (`FORK_ENTRY`) the
+    pallet's token also tells from which end the forks go in. The export names its inputs
+    after the columns, which tells inference what a model takes."""
     paths = config.model.input_transform._args_[0].paths.continuous
     paths.relative_ego_pos = ["data", "relative_pallet_centre_pose_m"]
     paths.relative_dropoff_pos = ["data", "relative_dropoff_pose_m"]
@@ -102,8 +106,12 @@ def configure_goal_heading(config: DictConfig, *, fork_entry: bool = False) -> N
         pallet = deepcopy(embedding)
         pallet._args_[0] = {**axis, "entry": True}
         pallet._args_[1].in_features += 2
+        if fork_entry == "until-lift":
+            paths.relative_ego_pos[-1] = "relative_pallet_entry_until_lift_pose_m"
+            pallet._args_[0] = {**axis, "entry": True, "entry_flag": True}
+            pallet._args_[1].in_features += 1
         config.observation_embeddings.relative_ego_pos = pallet
-        config.wandb.tags += ["fork_entry"]
+        config.wandb.tags += ["fork_entry", f"fork_entry:{fork_entry}"]
 
 
 def configure_wheel_angle(config: DictConfig) -> None:

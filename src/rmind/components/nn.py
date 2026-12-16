@@ -237,17 +237,28 @@ class GoalAxis(Module):
     centimetres.
 
     With `entry`, `d` is the heading of the forks once inside and follows the features as
-    it is: which of the two entries to take.
+    it is: which of the two entries to take. With `entry_flag` too, the pose has a sixth
+    value `told` (0 or 1), and `told * d, told` follow: the entry counts only where told,
+    the features above do not depend on it.
     """
 
-    def __init__(self, *, scales: tuple[float, ...], entry: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        scales: tuple[float, ...],
+        entry: bool = False,
+        entry_flag: bool = False,
+    ) -> None:
         super().__init__()
         self.scales = scales
         self.entry = entry
+        self.entry_flag = entry_flag
 
     @override
     def forward(self, pose: Tensor) -> Tensor:
-        centre, direction, valid = pose.split([2, 2, 1], dim=-1)
+        centre, direction, valid, told = pose.split(
+            [2, 2, 1, int(self.entry_flag)], dim=-1
+        )
         along = (centre * direction).sum(dim=-1, keepdim=True) * direction
         vectors = torch.cat([centre, centre - along], dim=-1)
         cos, sin = direction.split(1, dim=-1)
@@ -257,7 +268,8 @@ class GoalAxis(Module):
                 cos.square() - sin.square(),
                 2 * cos * sin,
                 valid,
-                *([direction] if self.entry else []),
+                *([told * direction, told] if self.entry_flag else []),
+                *([direction] if self.entry and not self.entry_flag else []),
             ],
             dim=-1,
         )

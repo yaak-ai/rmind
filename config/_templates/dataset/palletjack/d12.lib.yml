@@ -163,7 +163,8 @@ samples:
       # its CENTRE's, 0.5 m behind the sim pallet's tag (without a heading: the tag).
       # `relative_pallet_entry_pose_m` is that pose with the heading of the forks once
       # inside, from where in the job they come nearest to the centre: the pallet's or
-      # its opposite, the same for the whole job.
+      # its opposite, the same for the whole job; `relative_pallet_entry_until_lift_pose_m`
+      # has a sixth value, 1 until the forks have once been above 300 mm, then 0.
       - _target_: pipefunc.PipeFunc
         output_name: positioned
         mapspec: "row_table[i] -> positioned[i]"
@@ -212,6 +213,8 @@ samples:
                 list_concat(
                   _centre_m, [_side * _pallet_heading[1], _side * _pallet_heading[2], _pallet_heading[3]]
                 ) AS relative_pallet_entry_pose_m,
+                list_append(relative_pallet_entry_pose_m, 1.0 - lifted)
+                  AS relative_pallet_entry_until_lift_pose_m,
                 list_concat(_target_m, _target_heading) AS relative_dropoff_pose_m,
                 list_concat(
                   relative_ego_pos, relative_dropoff_pos, [fork_above_300::DOUBLE]

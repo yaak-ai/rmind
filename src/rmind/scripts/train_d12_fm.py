@@ -20,6 +20,7 @@ from omegaconf import OmegaConf
 from rmind.data.d12_patches import cache_patches
 from rmind.models.patch_policy_continuous import PatchPolicyContinuous
 from rmind.scripts.d12_fm_config import (
+    FORK_ENTRY,
     RTC_FM_HEAD,
     RTC_FM_INFERENCE_STEPS,
     configure_cameras,
@@ -55,8 +56,11 @@ def main(argv: list[str] | None = None) -> pl.Trainer | None:
     )
     parser.add_argument(
         "--fork-entry",
-        action="store_true",
-        help="with --goal-heading: the pallet's token also tells which end the forks enter",
+        nargs="?",
+        const="always",
+        choices=FORK_ENTRY,
+        help="with --goal-heading: the pallet's token also tells which end the forks enter, "
+        "always (the default) or until the first lift above 300 mm",
     )
     parser.add_argument(
         "--wheel-angle",

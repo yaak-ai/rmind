@@ -23,7 +23,7 @@ import torch
 from pytorch_lightning.callbacks import Timer
 
 from rmind.scripts import prepare_d12_fm, train_d12_fm
-from rmind.scripts.d12_fm_config import BATCH_SIZE, PRESETS
+from rmind.scripts.d12_fm_config import BATCH_SIZE, FORK_ENTRY, PRESETS
 
 SOURCE = Path(__file__).resolve().parents[3]
 MODELS = Path("/nasa/team-space/nikita/ml1023/fast/models")
@@ -72,8 +72,11 @@ def main() -> None:
     parser.add_argument("--augmented-copies", type=int, default=0)
     parser.add_argument(
         "--fork-entry",
-        action="store_true",
-        help="from which end of the pallet the forks go in, as an input",
+        nargs="?",
+        const="always",
+        choices=FORK_ENTRY,
+        help="from which end of the pallet the forks go in, as an input: always (the "
+        "default) or until the first lift above 300 mm",
     )
     parser.add_argument(
         "--wheel-angle",
@@ -128,7 +131,7 @@ def main() -> None:
     trainer = train_d12_fm.main([
         f"--run-dir={output}",
         "--goal-heading",
-        *(["--fork-entry"] if arguments.fork_entry else []),
+        *([f"--fork-entry={arguments.fork_entry}"] if arguments.fork_entry else []),
         *(["--wheel-angle"] if arguments.wheel_angle else []),
         f"--config-dir={config}",
         f"--table-cache={tables}",
