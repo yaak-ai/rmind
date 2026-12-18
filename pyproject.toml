@@ -63,6 +63,7 @@ export = [
 ]
 # the pallet-detector PoC: AprilTag labels, plots, the zero-shot proposer
 pallet = [
+  "pp @ git+ssh://git@github.com/yaak-ai/pp.git@f71c754646c03b5f07d97ce30fa6c63e4dd88c08",
   "matplotlib>=3.10.3",
   "opencv-python-headless>=4.12.0",
   # 5.15+ needs huggingface-hub 2, which the rest of the lock (timm) is not on

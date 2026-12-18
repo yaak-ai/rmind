@@ -1,12 +1,12 @@
 """Export the pallet perception models to an on-device bundle (ONNX + config + runtime).
 
-    uv run python -m rmind.scripts.pallet_export_device --detector .../final.pt \
+    uv run --extra pallet --extra export python -m rmind.scripts.pallet_export_device --detector .../final.pt \
         --keypoints .../best.pt --out /nasa/team-space/nikita/pallet-detector/device/pallet_v1
 
 Writes `detector.onnx` (DINOv3 encoder + box head, normalisation and sigmoids inside),
 `keypoints.onnx` (HRNet-W18, normalisation inside, static batch `--kp-batch`),
 `pipeline.json`, the runtime `device_runtime.py` and the numpy pose code it imports
-(`rmind/pallet/{geometry,pose,pose_free}.py`). Checks ONNX against PyTorch with
+(`pp/{geometry,pose,pose_free}.py`). Checks ONNX against PyTorch with
 onnxruntime when available. On the Jetson, build engines with
 `trtexec --onnx=detector.onnx --saveEngine=detector.engine --fp16` (same for keypoints).
 """
@@ -17,6 +17,7 @@ import shutil
 from pathlib import Path
 
 import numpy as np
+import pp
 import torch
 from structlog import get_logger
 from torch import nn
@@ -31,7 +32,7 @@ from rmind.scripts.pallet_proposer_head import ENCODER, LAYER, MEAN, STD
 from rmind.scripts.pallet_proposer_multi import make_head
 
 logger = get_logger(__name__)
-PALLET = Path(__file__).resolve().parents[1] / "pallet"
+PALLET = Path(pp.__file__).parent
 
 
 class Detector(nn.Module):
@@ -133,11 +134,17 @@ def main() -> None:
         "layout_m": [list(EUR_KEYPOINTS[n]) for n in NAMES],
     }
     (args.out / "pipeline.json").write_text(json.dumps(cfg, indent=1))
-    shutil.copy(PALLET / "device_runtime.py", args.out / "device_runtime.py")
+    runtime = args.out / "pp"
+    runtime.mkdir(exist_ok=True)
+    (runtime / "__init__.py").write_text("")
+    for name in ("geometry.py", "pose.py", "pose_free.py", "device_runtime.py"):
+        shutil.copy(PALLET / name, runtime / name)
+    compat = Path(__file__).resolve().parents[1] / "pallet"
+    shutil.copy(compat / "device_runtime.py", args.out / "device_runtime.py")
     dst = args.out / "rmind" / "pallet"
     dst.mkdir(parents=True, exist_ok=True)
-    for f in ("geometry.py", "pose.py", "pose_free.py"):
-        shutil.copy(PALLET / f, dst / f)
+    for name in ("geometry.py", "pose.py", "pose_free.py"):
+        shutil.copy(compat / name, dst / name)
     for d in (args.out / "rmind", dst):
         (d / "__init__.py").write_text("")
     logger.info("bundle", out=str(args.out), crop_shape=shape, detector_input=res)
