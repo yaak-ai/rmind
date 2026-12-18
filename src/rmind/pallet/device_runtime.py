@@ -52,7 +52,7 @@ LOOPS = (
 
 
 class OnnxModel:
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, threads: int = 0, *, optimize: bool = True) -> None:
         import onnxruntime as ort  # ruff: ignore[import-outside-top-level]
 
         providers = [
@@ -60,7 +60,13 @@ class OnnxModel:
             for p in ("CUDAExecutionProvider", "CPUExecutionProvider")
             if p in ort.get_available_providers()
         ]
-        self.session = ort.InferenceSession(str(path), providers=providers)
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = threads
+        if not optimize:
+            options.graph_optimization_level = (
+                ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+            )
+        self.session = ort.InferenceSession(str(path), options, providers=providers)
         self.input = self.session.get_inputs()[0].name
 
     def __call__(self, x: np.ndarray) -> list[np.ndarray]:
@@ -202,12 +208,19 @@ def decode_keypoints(heat: np.ndarray, stride: int) -> tuple[np.ndarray, np.ndar
 
 
 class Pipeline:
-    def __init__(self, bundle: Path, backend: str = "onnx") -> None:
+    def __init__(
+        self,
+        bundle: Path,
+        backend: str = "onnx",
+        *,
+        threads: int = 0,
+        optimize: bool = True,
+    ) -> None:
         self.cfg = json.loads((bundle / "pipeline.json").read_text())
         make = (
             (lambda n: TrtModel(bundle / f"{n}.engine"))
             if backend == "trt"
-            else (lambda n: OnnxModel(bundle / f"{n}.onnx"))
+            else (lambda n: OnnxModel(bundle / f"{n}.onnx", threads, optimize=optimize))
         )
         self.detector = make("detector")
         self.keypoints = make("keypoints")
@@ -216,7 +229,10 @@ class Pipeline:
         sys.path.insert(0, str(bundle))
         try:
             from rmind.pallet.geometry import CAM_FORK
-            from rmind.pallet.pose_free import solve_6dof, solve_upright  # ruff: ignore[import-outside-top-level]
+            from rmind.pallet.pose_free import (  # ruff: ignore[import-outside-top-level]
+                solve_6dof,
+                solve_upright,
+            )
 
             self.pose = (CAM_FORK, solve_6dof, solve_upright)
         except ImportError:  # no pose without the bundled camera model
@@ -239,6 +255,12 @@ class Pipeline:
             key=lambda p: p.box[0] - p.box[2],
         )
         near = near[: c["max_kp"]]
+        self.refine(rgb, near)
+        return pallets
+
+    def refine(self, rgb: np.ndarray, near: list[Pallet]) -> None:
+        """Run the deployed crop, heatmap decoding and pose solver on supplied boxes."""
+        c = self.cfg
         shape = tuple(c["crop_shape"])
         for i in range(0, len(near), c["kp_batch"]):
             chunk = near[i : i + c["kp_batch"]]
@@ -257,7 +279,6 @@ class Pipeline:
                 ]) + np.array(cr[:2])
                 p.confidence = cf
                 p.pose = self.solve(p.keypoints, cf > c["kp_confidence"])
-        return pallets
 
     def solve(self, pixels: np.ndarray, visible: np.ndarray) -> dict | None:
         if self.pose is None or visible.sum() < 4:
