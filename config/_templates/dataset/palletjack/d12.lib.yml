@@ -213,6 +213,8 @@ samples:
           horizon: "${oc.select:action_horizon,1}"
           action_step: "${oc.select:action_step,null}"
           require_contiguous: "${oc.select:require_contiguous,false}"
+          frame_repeat: "${oc.select:frame_repeat,1}"
+          setdown_weight: "${oc.select:setdown_weight,1}"
 
       # 4. plain vertical concat: every row already carries its job's `input_id`
       - _target_: pipefunc.PipeFunc

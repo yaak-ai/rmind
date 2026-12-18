@@ -178,6 +178,11 @@ POSITION_DIM: Final = 2  # (forward, lateral); z/height is `fork_above_300`'s jo
 # the ego-frame token columns the config's DuckDB stage produces from the above
 POSITIONS: Final = ("relative_ego_pos", "relative_dropoff_pos")
 
+# `episodes(setdown_weight=...)`: the raw row clock, and what counts as near a set-down
+RAW_HZ: Final = 30
+SETDOWN_LEVER: Final = 0.2  # fork1 below -this: lowering
+SETDOWN_MARGIN_S: Final = 2.0
+
 # optional: the same intention plus `fork_above_300` as ONE per-frame vector, for a
 # model that fuses a goal into every patch (`PatchPolicy`) instead of taking
 # separate tokens; the dataset config builds it when the experiment wants it
@@ -524,6 +529,8 @@ def episodes(
     horizon: int = 1,
     action_step: int | None = None,
     require_contiguous: bool = False,
+    frame_repeat: int = 1,
+    setdown_weight: int = 1,
 ) -> pl.DataFrame:
     """Sliding windows over a positioned row table, on the RAW frame grid.
 
@@ -541,6 +548,19 @@ def episodes(
 
     List-valued columns (the `POSITIONS` 2-vectors, `goal`) window to
     `Array(f32, (n, width))`; `input_id` is carried through from the row builder.
+
+    `frame_repeat > 1` keeps only clips whose every history row shows a freshly
+    rendered frame: a sim job rendered at 10Hz repeats each picture onto the ~30Hz
+    grid (`sim_session_to_job --frame-hz-out`, picture i -> frame_idx i*repeat ..
+    i*repeat+repeat-1), and the other clips would see frames 33-67 ms stale, which
+    the closed loop never does - it observes on arriving frames. Harmless on jobs
+    that were not repeated: it only thins their clips.
+
+    `setdown_weight > 1` repeats every clip whose last frame lies within
+    `SETDOWN_MARGIN_S` of a fork-lowering command (`fork1` below
+    `-SETDOWN_LEVER`) that many times: the set-down (lower to the floor, then pull
+    out) is ~1-2 s of a ~75 s job, and the policy otherwise learns its duration
+    instead of when it is done.
 
     Raises:
         ValueError: if the job is too short for one episode.
@@ -567,6 +587,25 @@ def episodes(
         if not len(starts):
             message = "no contiguous action windows remain"
             raise ValueError(message)
+    if frame_repeat > 1:
+        fresh = table[f"{cameras[0]}/frame_idx"].to_numpy() % frame_repeat == 0
+        starts = starts[fresh[starts[:, None] + step * np.arange(episode_length)].all(axis=1)]
+        if not len(starts):
+            message = "no clips on fresh frames remain"
+            raise ValueError(message)
+    if setdown_weight > 1:
+        lowering = np.flatnonzero(table["fork1"].to_numpy() < -SETDOWN_LEVER)
+        anchors = starts + step * (episode_length - 1)
+        margin = round(SETDOWN_MARGIN_S * RAW_HZ)
+        near = np.zeros(len(starts), dtype=bool)
+        if len(lowering):
+            at = np.searchsorted(lowering, anchors)
+            gap = np.minimum(
+                np.abs(anchors - lowering[np.clip(at, 0, len(lowering) - 1)]),
+                np.abs(anchors - lowering[np.clip(at - 1, 0, len(lowering) - 1)]),
+            )
+            near = gap <= margin
+        starts = np.sort(np.r_[starts, np.repeat(starts[near], setdown_weight - 1)])
     input_id = table["input_id"][0]  # constant within a job
 
     history = [f"{c}/frame_idx" for c in cameras] + [
@@ -727,6 +766,8 @@ class D12EpisodeWindower:
         horizon: int = 1,
         action_step: int | None = None,
         require_contiguous: bool = False,
+        frame_repeat: int = 1,
+        setdown_weight: int = 1,
     ) -> None:
         self._cameras = cameras
         self._episode_length = episode_length
@@ -735,6 +776,8 @@ class D12EpisodeWindower:
         self._horizon = horizon
         self._action_step = action_step
         self._require_contiguous = require_contiguous
+        self._frame_repeat = frame_repeat
+        self._setdown_weight = setdown_weight
 
     @validate_call
     def __call__(self, *, frames: InstanceOf[pl.DataFrame]) -> pl.DataFrame:
@@ -747,6 +790,8 @@ class D12EpisodeWindower:
             horizon=self._horizon,
             action_step=self._action_step,
             require_contiguous=self._require_contiguous,
+            frame_repeat=self._frame_repeat,
+            setdown_weight=self._setdown_weight,
         )
         logger.info("windowed d12 episodes", episodes=len(samples))
 
