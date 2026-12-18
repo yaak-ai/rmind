@@ -22,6 +22,9 @@ def _train(cfg: DictConfig) -> pl.Trainer:
 
     logger.debug("instantiating model", target=cfg.model._target_)
     model: pl.LightningModule = instantiate(cfg.model)
+    if weights := cfg.get("init_weights"):  # a fine-tune: the weights only, a fresh optimizer and schedule
+        state = torch.load(weights, map_location="cpu", weights_only=False)["state_dict"]
+        model.load_state_dict(state)
     if path := cfg.get("compile_layers"):
         for layer in model.get_submodule(path):
             layer.compile()  # in place: parameter names and checkpoints stay the same

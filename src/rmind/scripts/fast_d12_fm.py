@@ -90,6 +90,11 @@ def main() -> None:
         "before each job; the steps of --passes do not count these windows",
     )
     parser.add_argument(
+        "--init",
+        type=Path,
+        help="start from this checkpoint's weights (a fine-tune; the model's options must be the same)",
+    )
+    parser.add_argument(
         "--passes",
         type=float,
         help="train this many passes over the windows instead of the preset's steps",
@@ -115,6 +120,7 @@ def main() -> None:
         "features": "online" if arguments.online else "cached",
         "augmented_copies": arguments.augmented_copies,
         "action_horizon": horizon,
+        "init": str(arguments.init.resolve()) if arguments.init else None,
     }
 
     render_config(dataset / "jobs.yaml", output / "config")
@@ -160,6 +166,7 @@ def main() -> None:
             if arguments.standing_start
             else []
         ),
+        *([f"+init_weights={arguments.init.resolve()}"] if arguments.init else []),
         f"+wandb.name={arguments.name}",
         "+wandb.group=ml1023-fast",
         *arguments.overrides,

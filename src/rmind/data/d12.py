@@ -186,6 +186,9 @@ TRACTION_SOURCES: Final = {
 POSE_TOPIC: Final = "rtls/pose"
 PALLET_TOPIC: Final = "rtls/pallet_pose"
 DROPOFF_FILE: Final = "dropoff.parquet"
+# what the policy was told of the pallet, where it differs from the live pallet (a far pickup's rough request,
+# then a perception-like pose): `rtls/pallet_pose`'s fields, read in its place when the job has the file
+TOLD_PALLET_FILE: Final = "told_pallet.parquet"
 
 # the world-frame columns the row builder emits for the config to transform
 WORLD_POSITION_COLUMNS: Final = (
@@ -573,8 +576,13 @@ def _world_positions(
             pl.col("heading_deg").alias("ego_heading"),
         )
     )
+    told = job_dir / TOLD_PALLET_FILE
     pallet = (
-        topics[PALLET_TOPIC]
+        (
+            pl.read_parquet(told).with_columns(has_heading=True, rejected=False)
+            if told.is_file()
+            else topics[PALLET_TOPIC]
+        )
         .filter(~pl.col("rejected"))
         .sort("log_time")
         .select(
@@ -865,6 +873,7 @@ class D12RowTableBuilder:
             Path(__file__),
             job_dir / MCAP_FILE,
             job_dir / DROPOFF_FILE,
+            *sorted(job_dir.glob(TOLD_PALLET_FILE)),
             *sorted(job_dir.glob("height--*.mcap")),
             *(job_dir / c / f"frame_info_{c}.txt" for c in self._cameras),
         ):
