@@ -17,7 +17,13 @@ from hydra.utils import instantiate
 from omegaconf import OmegaConf
 
 from rmind.models.patch_policy_continuous import PatchPolicyContinuous
-from rmind.scripts.d12_fm_config import configure_cameras, dataset_overrides
+from rmind.scripts.d12_fm_config import (
+    RTC_FM_HEAD,
+    RTC_FM_INFERENCE_STEPS,
+    configure_cameras,
+    configure_goal_heading,
+    dataset_overrides,
+)
 from rmind.scripts.train import _train
 
 
@@ -32,6 +38,23 @@ def main() -> None:
         "--sampling", choices=("uniform", "balanced"), default="uniform"
     )
     parser.add_argument("--steering-weight", type=float, default=1.0)
+    parser.add_argument(
+        "--fm-head",
+        choices=("mlp", "rtc"),
+        default="mlp",
+        help="flow head: mlp (the config's) or rtc (the native token-time RTC head, "
+        "trained from scratch with the rest of the model; export gets the RTC contract)",
+    )
+    parser.add_argument(
+        "--goal-heading",
+        action="store_true",
+        help="goal tokens with the pallet's and the dropoff's heading (relative_*_pose)",
+    )
+    parser.add_argument(
+        "overrides",
+        nargs="*",
+        help="extra Hydra overrides, e.g. trainer.max_epochs=40 (after the audited ones)",
+    )
     arguments = parser.parse_args()
     directory = arguments.run_dir.resolve()
     source = Path(__file__).resolve().parents[3]
@@ -52,9 +75,17 @@ def main() -> None:
                 f"action_mean={list(statistics.action_mean)}",
                 f"action_std={list(statistics.action_std)}",
                 *dataset_overrides(layout),
+                *(
+                    [f"datamodule={audit['datamodule']}"]
+                    if "datamodule" in audit
+                    else []
+                ),
+                *arguments.overrides,
             ],
         )
     configure_cameras(config, layout)
+    if arguments.goal_heading:
+        configure_goal_heading(config)
     if "data_root" in audit:
         config.paths.d12 = audit["data_root"]
     if arguments.steering_weight <= 0:
@@ -72,9 +103,13 @@ def main() -> None:
         OmegaConf.update(
             config, "datamodule.train.balanced_fraction", 0.5, force_add=True
         )
+    if arguments.fm_head == "rtc":
+        config.model.fm_head = dict(RTC_FM_HEAD)
+        config.model.fm_inference_steps = RTC_FM_INFERENCE_STEPS
     config.wandb.tags += [
         f"sampling:{arguments.sampling}",
         f"steering_weight:{arguments.steering_weight}",
+        f"fm_head:{arguments.fm_head}",
     ]
     OmegaConf.update(config, "trainer.default_root_dir", str(directory), force_add=True)
     OmegaConf.update(config, "trainer.logger.save_dir", str(directory), force_add=True)
@@ -88,13 +123,19 @@ def main() -> None:
     if arguments.resume:
         config.ckpt_path = str(arguments.resume.resolve())
     if arguments.smoke:
-        config.datamodule.train.dataset.samples.inputs.job_dir = [
-            str(Path(config.paths.d12) / "2026-10-02--15-01-01"),
-            str(Path(config.paths.d12) / "2026-10-12--15-40-43"),
-        ]
-        config.datamodule.val.dataset.samples.inputs.job_dir = [
-            str(Path(config.paths.d12) / "2026-10-12--15-59-15")
-        ]
+        if "datamodule" in audit:  # another dataset (e.g. simulated): its first jobs
+            inputs = config.datamodule.train.dataset.samples.inputs
+            inputs.job_dir = list(inputs.job_dir)[:2]
+            val_inputs = config.datamodule.val.dataset.samples.inputs
+            val_inputs.job_dir = list(val_inputs.job_dir)[:1]
+        else:
+            config.datamodule.train.dataset.samples.inputs.job_dir = [
+                str(Path(config.paths.d12) / "2026-10-02--15-01-01"),
+                str(Path(config.paths.d12) / "2026-10-12--15-40-43"),
+            ]
+            config.datamodule.val.dataset.samples.inputs.job_dir = [
+                str(Path(config.paths.d12) / "2026-10-12--15-59-15")
+            ]
         pl.seed_everything(config.seed, workers=True)
         torch.set_float32_matmul_precision(config.matmul_precision)
         model = instantiate(config.model)

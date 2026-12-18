@@ -23,7 +23,11 @@ from hydra.utils import instantiate
 from omegaconf import DictConfig, OmegaConf
 
 from rmind.models.patch_policy_continuous import PatchPolicyContinuous
-from rmind.scripts.d12_fm_config import CAMERA_LAYOUTS
+from rmind.scripts.d12_fm_config import (
+    CAMERA_LAYOUTS,
+    RTC_FM_HEAD,
+    RTC_FM_INFERENCE_STEPS,
+)
 
 if TYPE_CHECKING:
     from rmind.components.rtc_flow_head import TokenTimeFlowHead
@@ -68,33 +72,45 @@ def camera_layout(config: DictConfig) -> str:
     raise ValueError(msg)
 
 
-def build_config(baseline: Path, directory: Path) -> DictConfig:
+def build_config(
+    baseline: Path,
+    directory: Path,
+    *,
+    any_split: bool = False,
+    lr: float = 3e-5,
+    max_steps: int | None = None,
+    head: str = "rtc",
+) -> DictConfig:
+    """`head="mlp"` is the control arm: the same warm start and recipe, but a freshly
+    initialized copy of the baseline's own (non-RTC) flow head instead of the RTC head."""
+    if head not in {"rtc", "mlp"}:
+        msg = f"head must be rtc or mlp, not {head}"
+        raise ValueError(msg)
     config = cast("DictConfig", OmegaConf.load(baseline / "resolved.yaml"))
     layout = camera_layout(config)
     if config.model.action_horizon != ACTION_HORIZON:
         msg = "The baseline must be H50"
         raise ValueError(msg)
-    if (
+    if not any_split and (
         len(config.datamodule.train.dataset.samples.inputs.job_dir) != TRAIN_JOB_COUNT
         or len(config.datamodule.val.dataset.samples.inputs.job_dir)
         != VALIDATION_JOB_COUNT
     ):
-        msg = "Expected the original34/4 whole-job split"
+        msg = "Expected the original34/4 whole-job split (--any-split for other data)"
         raise ValueError(msg)
-    config.model.fm_head = {
-        "_target_": "rmind.components.rtc_flow_head.TokenTimeFlowHead",
-        "feat_dim": 512,
-        "action_dim": 3,
-        "action_horizon": 50,
-        "channel_dim": 256,
-        "channel_hidden_dim": 512,
-        "token_hidden_dim": 64,
-        "num_layers": 4,
-        "max_prefix": 6,
-        "time_embedding_mode": "native",
-    }
-    config.model.fm_inference_steps = 5
-    config.model.optimizer.lr = 3e-5
+    if max_steps is not None:
+        config.trainer.max_steps = max_steps
+        OmegaConf.update(
+            config,
+            "model.lr_scheduler.scheduler.num_training_steps",
+            max_steps,
+            force_add=True,
+        )
+    if head == "rtc":
+        config.model.fm_head = dict(RTC_FM_HEAD)
+        config.model.fm_inference_steps = RTC_FM_INFERENCE_STEPS
+    OmegaConf.update(config, "rtc_head", head, force_add=True)
+    config.model.optimizer.lr = lr
     config.matmul_precision = "highest"
     config.ckpt_path = None
     config.trainer.precision = "32-true"
@@ -102,7 +118,11 @@ def build_config(baseline: Path, directory: Path) -> DictConfig:
     config.trainer.logger.save_dir = str(directory)
     config.trainer.callbacks[1].dirpath = str(directory / "checkpoints")
     config.paths.rbyte.cache = str(directory / "rbyte_cache")
-    config.wandb.name = f"d12-rtc-native-{layout}-h50-fp32"
+    config.wandb.name = (
+        f"d12-rtc-native-{layout}-h50-fp32"
+        if head == "rtc"
+        else f"d12-ctrl-mlp-head-{layout}-h50-fp32"
+    )
     config.wandb.tags += [
         tag
         for tag in (
@@ -116,15 +136,24 @@ def build_config(baseline: Path, directory: Path) -> DictConfig:
     ]
     config.wandb.notes = (
         f"Experimental native token-time RTC: {layout} cameras "
-        f"{list(config.model.cameras)}, original34train/4val jobs, "
+        f"{list(config.model.cameras)}, "
+        + (
+            "the baseline's own job split, "
+            if any_split
+            else "original34train/4val jobs, "
+        )
+        +
         "30Hz H50 actions,6-frame history at5Hz, height+missing mask, no subgoals. "
         f"Compatible vision/trunk/state weights from baseline {baseline.name}; "
         "fresh RTC head. "
         "Native analytical time encoding, no external vector/JAX runtime. "
         "Prefix0..6 sampled proportional exp(-length);5 Euler steps. "
-        "FP32/noTF32, frozenDINO, originalAdamW betas/decay and35k warmup/cosine, lr3e-5. "
+        "FP32/noTF32, frozenDINO, originalAdamW betas/decay and warmup/cosine over "
+        f"{config.trainer.max_steps} steps, lr{lr:g}. "
         "D12 experimental authorization, not proxy-quality or deployment certification."
     )
+    # smoke picks real-truck recordings by name unless the run keeps its own split
+    OmegaConf.update(config, "rtc_own_split", any_split, force_add=True)
     return config
 
 
@@ -173,10 +202,12 @@ def warmstart(model: Any, source_state: dict) -> dict:
         "all_shared_tensors_bitwise_equal": True,
         "new_head_unchanged": True,
         "action_normalization_bitwise_equal": True,
-        "native_time_mode": model.fm_head.time_embedding_mode,
+        "native_time_mode": getattr(model.fm_head, "time_embedding_mode", None),
         "native_time_frequency_sha256": hashlib.sha256(
             model.fm_head.time_frequency.cpu().numpy().tobytes()
-        ).hexdigest(),
+        ).hexdigest()
+        if hasattr(model.fm_head, "time_frequency")
+        else None,
     }
 
 
@@ -348,17 +379,21 @@ def archive_inputs(
 
 def smoke(config: DictConfig, checkpoint: Path, directory: Path) -> None:
     smoke_config = OmegaConf.create(OmegaConf.to_container(config, resolve=True))
-    smoke_config.datamodule.train.dataset.samples.inputs.job_dir = [
-        str(Path(config.paths.d12) / name)
-        for name in (
-            "2026-08-25--16-35-31",
-            "2026-10-02--15-01-01",
-            "2026-10-12--15-40-43",
-        )
-    ]
-    smoke_config.datamodule.val.dataset.samples.inputs.job_dir = [
-        str(Path(config.paths.d12) / "2026-10-12--15-59-15")
-    ]
+    train_inputs = smoke_config.datamodule.train.dataset.samples.inputs
+    val_inputs = smoke_config.datamodule.val.dataset.samples.inputs
+    if config.get("rtc_own_split", False):  # e.g. simulated jobs: their first ones
+        train_inputs.job_dir = list(train_inputs.job_dir)[:2]
+        val_inputs.job_dir = list(val_inputs.job_dir)[:1]
+    else:
+        train_inputs.job_dir = [
+            str(Path(config.paths.d12) / name)
+            for name in (
+                "2026-08-25--16-35-31",
+                "2026-10-02--15-01-01",
+                "2026-10-12--15-40-43",
+            )
+        ]
+        val_inputs.job_dir = [str(Path(config.paths.d12) / "2026-10-12--15-59-15")]
     pl.seed_everything(config.seed, workers=True)
     model = instantiate(smoke_config.model)
     audit = warmstart(
@@ -402,11 +437,17 @@ def smoke(config: DictConfig, checkpoint: Path, directory: Path) -> None:
     mask = torch.arange(50, device="cuda")[None] < torch.tensor(
         [[0], [6]], device="cuda"
     )
+    rtc = hasattr(model.fm_head, "max_prefix")
     with torch.inference_mode():
-        expected = model.fm_head.sample(features, noise, prefix, mask)
-        actual = cast("TokenTimeFlowHead", restored.fm_head).sample(
-            features, noise, prefix, mask
-        )
+        if rtc:
+            expected = model.fm_head.sample(features, noise, prefix, mask)
+            actual = cast("TokenTimeFlowHead", restored.fm_head).sample(
+                features, noise, prefix, mask
+            )
+        else:  # control arm (plain flow head): the same reload check, no prefix
+            flat = noise.reshape(2, -1)
+            expected = model.fm_sample(features, x0=flat)
+            actual = restored.fm_sample(features, x0=flat)
     torch.testing.assert_close(actual, expected, atol=0, rtol=0)
     write_json(
         directory / "passed.json",
@@ -416,9 +457,8 @@ def smoke(config: DictConfig, checkpoint: Path, directory: Path) -> None:
             "head_and_trunk_gradients_checked": True,
             "checkpoint_sha256": digest(path),
             "explicit_noise_reload_max_error": float((actual - expected).abs().max()),
-            "native_time_mode": cast(
-                "TokenTimeFlowHead", restored.fm_head
-            ).time_embedding_mode,
+            "native_time_mode": getattr(restored.fm_head, "time_embedding_mode", None),
+            "head": "rtc" if rtc else "mlp",
             "peak_gpu_gb": torch.cuda.max_memory_allocated() / 1e9,
         },
     )
@@ -434,6 +474,26 @@ def main() -> None:
         type=Path,
         help="Baseline checkpoint (default: checkpoints/epoch=5-step=35000.ckpt under it)",
     )
+    parser.add_argument(
+        "--any-split",
+        action="store_true",
+        help="keep the baseline's own train/val jobs instead of requiring the original "
+        "34/4 real-truck split (e.g. simulated jobs); smoke then uses their first jobs",
+    )
+    parser.add_argument("--lr", type=float, default=3e-5, help="prepare: learning rate")
+    parser.add_argument(
+        "--head",
+        choices=("rtc", "mlp"),
+        default="rtc",
+        help="prepare: rtc (the RTC head) or mlp (control: a fresh copy of the "
+        "baseline's own flow head, same warm start and recipe)",
+    )
+    parser.add_argument(
+        "--max-steps",
+        type=int,
+        help="prepare: training steps, also the cosine schedule length "
+        "(default: the baseline's)",
+    )
     args = parser.parse_args()
     directory = args.run_dir.resolve()
     checkpoint = (
@@ -444,7 +504,14 @@ def main() -> None:
     torch.backends.cudnn.allow_tf32 = False
     if args.phase == "prepare":
         directory.mkdir(parents=True, exist_ok=False)
-        config = build_config(args.baseline, directory)
+        config = build_config(
+            args.baseline,
+            directory,
+            any_split=args.any_split,
+            lr=args.lr,
+            max_steps=args.max_steps,
+            head=args.head,
+        )
         OmegaConf.save(config, directory / "resolved.yaml", resolve=True)
         archive_inputs(config, args.baseline, directory, checkpoint)
         return

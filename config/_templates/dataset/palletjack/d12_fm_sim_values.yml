@@ -1,0 +1,8 @@
+#@data/values
+---
+#! Simulated D12 jobs (cradle ML-1023: scripted_drive routes in Isaac Sim, palleter-sim logs, converted by
+#! cradle's isaac_sim/scripts/sim_session_to_job.py). Job directory names under `${paths.d12}`, which points at a
+#! data root of symlinks (real and/or sim jobs). Set with ytt --data-values-file (see d12_fm_sim_train.yaml).
+d12_sim:
+  train_jobs: []
+  val_jobs: []

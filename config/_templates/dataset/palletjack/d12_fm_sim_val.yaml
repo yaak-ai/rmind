@@ -1,0 +1,4 @@
+#! Validation jobs of a simulated (or mixed) D12 dataset: data values d12_sim.val_jobs (see d12_fm_sim_train.yaml).
+#@ load("@ytt:data", "data")
+#@ load("d12.lib.yml", "dataset")
+--- #@ dataset(data.values.d12_sim.val_jobs, "${episode_stride}")
