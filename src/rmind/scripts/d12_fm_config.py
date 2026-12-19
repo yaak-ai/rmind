@@ -4,6 +4,8 @@ from copy import deepcopy
 
 from omegaconf import DictConfig, OmegaConf, open_dict
 
+from rmind.data.d12 import ROUTE_HINT
+
 GOAL_AXIS_SCALES = (0.1, 1.0, 5.0)  # 1 / m
 
 CAMERA_LAYOUTS: dict[str, tuple[str, ...]] = {
@@ -112,6 +114,22 @@ def configure_goal_heading(
             pallet._args_[1].in_features += 1
         config.observation_embeddings.relative_ego_pos = pallet
         config.wandb.tags += ["fork_entry", f"fork_entry:{fork_entry}"]
+
+
+def configure_route_hint(config: DictConfig) -> None:
+    """Add the route's next reversal and the current leg's direction (`rmind.data.d12.ROUTE_HINT`) as one more observation
+    token, through the goals' `GoalAxis` with the heading as it is and the leg as its sixth value: call after
+    `configure_goal_heading`."""
+    with open_dict(config):
+        config.include_route_hint = True
+        embedding = deepcopy(config.relative_position_embedding)
+        embedding._args_[0] = {**embedding._args_[0], "entry": True, "entry_flag": True}
+        embedding._args_[1].in_features += 3
+        config.model.input_transform._args_[0].paths.continuous[ROUTE_HINT] = ["data", ROUTE_HINT]
+        config.observations[ROUTE_HINT] = ["continuous", ROUTE_HINT]
+        config.observation_embeddings[ROUTE_HINT] = embedding
+        config.num_observations += 1
+        config.wandb.tags += [ROUTE_HINT]
 
 
 def configure_wheel_angle(config: DictConfig) -> None:

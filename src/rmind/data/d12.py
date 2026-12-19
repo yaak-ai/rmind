@@ -84,6 +84,7 @@ away.
 """
 
 import hashlib
+import itertools
 import json
 import os
 from collections import defaultdict
@@ -189,6 +190,14 @@ DROPOFF_FILE: Final = "dropoff.parquet"
 # what the policy was told of the pallet, where it differs from the live pallet (a far pickup's rough request,
 # then a perception-like pose): `rtls/pallet_pose`'s fields, read in its place when the job has the file
 TOLD_PALLET_FILE: Final = "told_pallet.parquet"
+
+# optional input (`include_route_hint`): [fwd m, lat m, cos, sin, shown, leg] of the route's next reversal, in the ego frame,
+# and the direction of the current leg (+1 forks first, -1 drive end first). A leg moves more than `LEG_M` one way; shorter
+# reversals belong to the surrounding leg, a standstill to the leg that follows. On the last leg the pose and `shown` are 0.
+# Training reads it from the recorded drive, the evaluator from the planner's route (far_train/ROUTE_HINT_SPEC.md).
+ROUTE_HINT: Final = "relative_route_hint_m"
+LEG_M: Final = 0.3
+JUMP_M: Final = 0.5    # m between two rows: the simulator placing the truck, no motion
 
 # the world-frame columns the row builder emits for the config to transform
 WORLD_POSITION_COLUMNS: Final = (
@@ -394,6 +403,7 @@ def row_table(
     max_skew_s: float,
     include_fork_height: bool = False,
     include_wheel_angle: bool = False,
+    include_route_hint: bool = False,
 ) -> pl.DataFrame:
     """One row per reference-camera frame: frame indices, signals, WORLD positions.
 
@@ -462,11 +472,44 @@ def row_table(
     if include_fork_height:
         table = join_fork_height(table, read_fork_height(job_dir))
 
-    return (
+    table = (
         _drop_invalid(table, validity)
         .rename({"frame_idx": f"{reference}/frame_idx"})
         .with_columns(lifted=pl.col("fork_above_300").cum_max())
     )
+    if include_route_hint:
+        table = table.with_columns(pl.Series(ROUTE_HINT, route_hint(table)))
+    return table
+
+
+def route_hint(table: pl.DataFrame) -> np.ndarray:  # ruff: ignore[too-many-locals]
+    """`ROUTE_HINT` of every row of a whole job, (rows, 6)."""
+    x, y, heading = (table[name].to_numpy().astype(np.float64) for name in ("ego_x", "ego_y", "ego_heading"))
+    cos, sin = np.cos(np.radians(heading)), np.sin(np.radians(heading))
+    step = np.diff(x, prepend=x[0]) * cos + np.diff(y, prepend=y[0]) * sin
+    path = np.cumsum(np.where(np.abs(step) < JUMP_M, step, 0.0))     # + = forks first
+    turns, direction, extreme = [], 0.0, 0
+    for i in range(1, len(path)):
+        if not direction:
+            if abs(path[i] - path[0]) > LEG_M:
+                direction, extreme = np.sign(path[i] - path[0]), i
+        elif (path[i] - path[extreme]) * direction > 0:
+            extreme = i
+        elif (path[extreme] - path[i]) * direction > LEG_M:
+            turns.append(extreme)
+            direction, extreme = -direction, i
+    first = direction * (-1) ** len(turns) if direction else 0.0       # the direction of the first leg
+    hint = np.zeros((len(path), 6), dtype=np.float32)
+    bounds = [-1, *turns, len(path) - 1]
+    for k, (start, end) in enumerate(itertools.pairwise(bounds)):
+        rows = slice(start + 1, end + 1)
+        hint[rows, 5] = first * (-1) ** k
+        if k < len(turns):
+            dx, dy = x[end] - x[rows], y[end] - y[rows]
+            angle = np.radians(heading[end] - heading[rows])
+            hint[rows, :5] = np.stack([cos[rows] * dx + sin[rows] * dy, cos[rows] * dy - sin[rows] * dx,
+                                       np.cos(angle), np.sin(angle), np.ones_like(angle)], axis=-1)
+    return hint
 
 
 def read_fork_height(job_dir: Path) -> pl.DataFrame | None:
@@ -765,7 +808,7 @@ def episodes(
     ]
     history += [name for name in WHEEL_ANGLE if name in table.columns]
     chunked = list(ACTIONS) if horizon > 1 else []
-    lists = [c for c in (*POSITIONS, GOAL, "fork_height") if c in table.columns]
+    lists = [c for c in (*POSITIONS, GOAL, "fork_height", ROUTE_HINT) if c in table.columns]
 
     def gather(column: str, n: int) -> np.ndarray:
         values = table[column]
@@ -827,6 +870,7 @@ class D12RowTableBuilder:
         max_skew_s: float = 1.0,
         include_fork_height: bool = False,
         include_wheel_angle: bool = False,
+        include_route_hint: bool = False,
         cache: Path | None = None,
     ) -> None:
         if reference not in cameras:
@@ -842,6 +886,7 @@ class D12RowTableBuilder:
         self._max_skew_s = max_skew_s
         self._include_fork_height = include_fork_height
         self._include_wheel_angle = include_wheel_angle
+        self._include_route_hint = include_route_hint
         self._cache = cache
 
     @validate_call
@@ -867,6 +912,7 @@ class D12RowTableBuilder:
             self._max_skew_s,
             self._include_fork_height,
             self._include_wheel_angle,
+            self._include_route_hint,
         )
         digest = hashlib.sha256(repr(parameters).encode())
         for path in (
@@ -889,6 +935,7 @@ class D12RowTableBuilder:
             max_skew_s=self._max_skew_s,
             include_fork_height=self._include_fork_height,
             include_wheel_angle=self._include_wheel_angle,
+            include_route_hint=self._include_route_hint,
         ).with_columns(pl.lit(job_dir.name).alias("input_id"))
 
         logger.info(
