@@ -24,7 +24,19 @@ def _train(cfg: DictConfig) -> pl.Trainer:
     model: pl.LightningModule = instantiate(cfg.model)
     if weights := cfg.get("init_weights"):  # a fine-tune: the weights only, a fresh optimizer and schedule
         state = torch.load(weights, map_location="cpu", weights_only=False)["state_dict"]
-        model.load_state_dict(state)
+        if new := cfg.get("init_new"):  # parameters of new inputs (names containing these) start fresh, all others must load
+            own = model.state_dict()
+            slots = "encoder.intra_position_embedding.weight"   # a new observation token sits after the old ones, before the patches
+            if slots in state and state[slots].shape[0] == own[slots].shape[0] - 1:
+                at = cfg.num_observations
+                state[slots] = torch.cat([state[slots][:at], own[slots][at : at + 1], state[slots][at:]])
+            fresh = [k for k in own if k not in state or state[k].shape != own[k].shape]
+            if bad := [k for k in fresh if not any(n in k for n in new)] + [k for k in state if k not in own]:
+                msg = f"init_weights: parameters neither loaded nor new: {bad}"
+                raise ValueError(msg)
+            state = {k: v for k, v in state.items() if k not in fresh}
+            logger.info("init_weights: fresh parameters", keys=fresh)
+        model.load_state_dict(state, strict=not new)
     if path := cfg.get("compile_layers"):
         for layer in model.get_submodule(path):
             layer.compile()  # in place: parameter names and checkpoints stay the same

@@ -174,6 +174,7 @@ def main() -> None:
             else []
         ),
         *([f"+init_weights={arguments.init.resolve()}"] if arguments.init else []),
+        *(["+init_new=[relative_route_hint_m]"] if arguments.init and arguments.route_hint else []),
         f"+wandb.name={arguments.name}",
         "+wandb.group=ml1023-fast",
         *arguments.overrides,
