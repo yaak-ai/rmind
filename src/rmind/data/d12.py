@@ -478,13 +478,19 @@ def row_table(
         .with_columns(lifted=pl.col("fork_above_300").cum_max())
     )
     if include_route_hint:
-        table = table.with_columns(pl.Series(ROUTE_HINT, route_hint(table)))
+        meta = job_dir / "sim_job.json"
+        job = json.loads(meta.read_text()) if meta.is_file() else {}
+        switch = job.get("switch") and job["switch"] | {"epoch_ns": job["clock_offset_ns"] + job["start_ns"]}
+        table = table.with_columns(pl.Series(ROUTE_HINT, route_hint(table, switch)))
     return table
 
 
-def route_hint(table: pl.DataFrame) -> np.ndarray:  # ruff: ignore[too-many-locals]
-    """`ROUTE_HINT` of every row of a whole job, (rows, 6)."""
+def route_hint(table: pl.DataFrame, switch: dict | None = None) -> np.ndarray:  # ruff: ignore[too-many-locals]
+    """`ROUTE_HINT` of every row of a whole job, (rows, 6). With a far pickup's pp `switch` (its sim_job.json's, the true and the
+    believed pallet [x, y, yaw]): a reversal reached after the switch is shown to the rows before it where a planner on the believed
+    pallet would put it, moved with the pallet from the true pose to the believed one."""
     x, y, heading = (table[name].to_numpy().astype(np.float64) for name in ("ego_x", "ego_y", "ego_heading"))
+    seconds = (table["log_time"].dt.epoch("ns").to_numpy() - (switch or {}).get("epoch_ns", 0)) / 1e9
     cos, sin = np.cos(np.radians(heading)), np.sin(np.radians(heading))
     step = np.diff(x, prepend=x[0]) * cos + np.diff(y, prepend=y[0]) * sin
     path = np.cumsum(np.where(np.abs(step) < JUMP_M, step, 0.0))     # + = forks first
@@ -505,11 +511,23 @@ def route_hint(table: pl.DataFrame) -> np.ndarray:  # ruff: ignore[too-many-loca
         rows = slice(start + 1, end + 1)
         hint[rows, 5] = first * (-1) ** k
         if k < len(turns):
-            dx, dy = x[end] - x[rows], y[end] - y[rows]
-            angle = np.radians(heading[end] - heading[rows])
+            ex, ey, eh = np.full(end - start, x[end]), np.full(end - start, y[end]), np.full(end - start, np.radians(heading[end]))
+            if switch is not None and seconds[end] >= switch["t"]:
+                before = seconds[rows] < switch["t"]
+                ex[before], ey[before], eh[before] = believed_pose(x[end], y[end], np.radians(heading[end]), switch)
+            dx, dy = ex - x[rows], ey - y[rows]
+            angle = eh - np.radians(heading[rows])
             hint[rows, :5] = np.stack([cos[rows] * dx + sin[rows] * dy, cos[rows] * dy - sin[rows] * dx,
                                        np.cos(angle), np.sin(angle), np.ones_like(angle)], axis=-1)
     return hint
+
+
+def believed_pose(x: float, y: float, yaw: float, switch: dict) -> tuple[float, float, float]:
+    """A world pose moved with the pallet from its true pose to the believed one (`switch`'s [x, y, yaw] each)."""
+    (tx, ty, ta), (bx, by, ba) = switch["true"], switch["believed"]
+    c, s = np.cos(ta), np.sin(ta)
+    u, v = c * (x - tx) + s * (y - ty), -s * (x - tx) + c * (y - ty)
+    return bx + np.cos(ba) * u - np.sin(ba) * v, by + np.sin(ba) * u + np.cos(ba) * v, yaw - ta + ba
 
 
 def read_fork_height(job_dir: Path) -> pl.DataFrame | None:
