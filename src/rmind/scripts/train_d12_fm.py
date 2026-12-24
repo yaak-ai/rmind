@@ -25,6 +25,7 @@ from rmind.scripts.d12_fm_config import (
     RTC_FM_HEAD,
     RTC_FM_INFERENCE_STEPS,
     configure_cameras,
+    configure_ego_noise,
     configure_goal_heading,
     configure_route_hint,
     configure_wheel_angle,
@@ -75,6 +76,11 @@ def main(argv: list[str] | None = None) -> pl.Trainer | None:
         help="with --goal-heading: the route's next reversal and the current leg's direction (`rmind.data.d12.ROUTE_HINT`)",
     )
     parser.add_argument(
+        "--ego-noise",
+        action="store_true",
+        help="with --goal-heading: train on wrong truck poses (`rmind.data.d12_ego_noise`)",
+    )
+    parser.add_argument(
         "--config-dir",
         type=Path,
         help="rendered Hydra configuration (default: the repository's)",
@@ -99,8 +105,10 @@ def main(argv: list[str] | None = None) -> pl.Trainer | None:
         help="extra Hydra overrides, e.g. trainer.max_epochs=40 (after the audited ones)",
     )
     arguments = parser.parse_args(argv)
-    if (arguments.fork_entry or arguments.route_hint) and not arguments.goal_heading:
-        parser.error("--fork-entry and --route-hint need --goal-heading")
+    if (
+        arguments.fork_entry or arguments.route_hint or arguments.ego_noise
+    ) and not arguments.goal_heading:
+        parser.error("--fork-entry, --route-hint and --ego-noise need --goal-heading")
     directory = arguments.run_dir.resolve()
     source = Path(__file__).resolve().parents[3]
     statistics = OmegaConf.load(directory / "action_stats.yaml")
@@ -137,6 +145,8 @@ def main(argv: list[str] | None = None) -> pl.Trainer | None:
         configure_wheel_angle(config)
     if arguments.route_hint:
         configure_route_hint(config)
+    if arguments.ego_noise:
+        configure_ego_noise(config)
     if "data_root" in audit:
         config.paths.d12 = audit["data_root"]
     if arguments.table_cache:

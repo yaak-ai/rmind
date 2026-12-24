@@ -97,6 +97,11 @@ def main() -> None:
         help="the route's next reversal and the current leg's direction as an input (far_train/ROUTE_HINT_SPEC.md)",
     )
     parser.add_argument(
+        "--ego-noise",
+        action="store_true",
+        help="train on wrong truck poses, as Ariadne gives them (`rmind.data.d12_ego_noise`)",
+    )
+    parser.add_argument(
         "--standing-start",
         type=int,
         help="train also on a truck that has stood for this many raw frames (30 Hz) "
@@ -165,6 +170,7 @@ def main() -> None:
         *([f"--fork-entry={arguments.fork_entry}"] if arguments.fork_entry else []),
         *(["--wheel-angle"] if arguments.wheel_angle else []),
         *(["--route-hint"] if arguments.route_hint else []),
+        *(["--ego-noise"] if arguments.ego_noise else []),
         f"--config-dir={config}",
         f"--table-cache={tables}",
         *(

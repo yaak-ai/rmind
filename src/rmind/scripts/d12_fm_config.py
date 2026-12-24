@@ -149,5 +149,15 @@ def configure_wheel_angle(config: DictConfig) -> None:
         config.wandb.tags += ["wheel_angle"]
 
 
+def configure_ego_noise(config: DictConfig) -> None:
+    """Train on wrong truck poses (`EgoNoise`)."""
+    paths = config.model.input_transform._args_[0].paths.continuous
+    config.trainer.callbacks.append({
+        "_target_": "rmind.data.d12_ego_noise.EgoNoise",
+        "column": paths.relative_dropoff_pos[-1],
+    })
+    config.wandb.tags += ["ego_noise"]
+
+
 def dataset_overrides(layout: str) -> list[str]:
     return ["datamodule=palletjack/d12_fm_backward"] if layout == "backward" else []
