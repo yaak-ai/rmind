@@ -24,7 +24,11 @@ from rmind.data.d12 import (
     simulated_mast,
     truck_look,
 )
-from rmind.scripts.d12_fm_config import configure_cameras, dataset_overrides
+from rmind.scripts.d12_fm_config import (
+    CAMERA_LAYOUTS,
+    configure_cameras,
+    dataset_overrides,
+)
 
 ACTION_ORDER = ["traction", "steering", "fork1"]
 MAX_LOST_PICTURES = 2  # per simulated job; one shifts the actions after it by 0.1 s
@@ -99,9 +103,7 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--horizon", type=int, default=50)
-    parser.add_argument(
-        "--camera-layout", choices=("forward", "backward", "fork"), default="forward"
-    )
+    parser.add_argument("--camera-layout", choices=CAMERA_LAYOUTS, default="forward")
     parser.add_argument("--data-root", type=Path)
     parser.add_argument(
         "--datamodule",

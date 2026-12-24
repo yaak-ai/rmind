@@ -6,3 +6,4 @@
 d12_sim:
   train_jobs: []
   val_jobs: []
+  cameras: [cam_fork, cam_left_forward, cam_right_forward]

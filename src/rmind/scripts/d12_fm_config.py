@@ -11,6 +11,7 @@ GOAL_AXIS_SCALES = (0.1, 1.0, 5.0)  # 1 / m
 CAMERA_LAYOUTS: dict[str, tuple[str, ...]] = {
     "forward": ("cam_fork", "cam_left_forward", "cam_right_forward"),
     "backward": ("cam_fork", "cam_left_backward", "cam_right_backward"),
+    "drive_end": ("cam_fork", "cam_left_forward", "cam_right_forward", "cam_forward"),
     "fork": ("cam_fork",),
 }
 
@@ -74,7 +75,7 @@ def configure_cameras(config: DictConfig, layout: str) -> None:
         camera: ["data", camera] for camera in cameras
     })
     config.wandb.tags = [tag for tag in config.wandb.tags if tag != "three_cameras"] + [
-        "single_camera" if len(cameras) == 1 else "three_cameras",
+        {1: "single_camera", 3: "three_cameras", 4: "four_cameras"}[len(cameras)],
         f"camera_layout:{layout}",
     ]
     config.wandb.notes += f" Camera order: {list(cameras)}."
@@ -82,6 +83,8 @@ def configure_cameras(config: DictConfig, layout: str) -> None:
         config.wandb.notes = config.wandb.notes.replace(
             "three-camera", "fork-camera-only"
         )
+    elif layout == "drive_end":
+        config.wandb.notes = config.wandb.notes.replace("three-camera", "four-camera")
 
 
 def configure_goal_heading(

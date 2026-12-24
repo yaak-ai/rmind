@@ -5,4 +5,4 @@
 #! with `paths.d12` set to a directory of symlinks to the job directories (prepare_d12_fm.py --data-root).
 #@ load("@ytt:data", "data")
 #@ load("d12.lib.yml", "dataset")
---- #@ dataset(data.values.d12_sim.train_jobs, "${episode_stride}")
+--- #@ dataset(data.values.d12_sim.train_jobs, "${episode_stride}", data.values.d12_sim.cameras)

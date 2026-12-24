@@ -25,8 +25,9 @@ class D12FlowDecoderStep(nn.Module):
             ("cam_fork",),
             ("cam_fork", "cam_left_forward", "cam_right_forward"),
             ("cam_fork", "cam_left_backward", "cam_right_backward"),
+            ("cam_fork", "cam_left_forward", "cam_right_forward", "cam_forward"),
         }:
-            message = "D12 flow export requires fork-only or the configured three-camera order"
+            message = "D12 flow export requires one of the configured camera orders"
             raise ValueError(message)
         self.policy = policy.eval()
         # the goal tokens' inputs are named after the data columns feeding them:

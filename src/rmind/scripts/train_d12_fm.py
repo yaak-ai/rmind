@@ -20,6 +20,7 @@ from omegaconf import OmegaConf
 from rmind.data.d12_patches import cache_patches
 from rmind.models.patch_policy_continuous import PatchPolicyContinuous
 from rmind.scripts.d12_fm_config import (
+    CAMERA_LAYOUTS,
     FORK_ENTRY,
     RTC_FM_HEAD,
     RTC_FM_INFERENCE_STEPS,
@@ -38,7 +39,7 @@ def main(argv: list[str] | None = None) -> pl.Trainer | None:
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--resume", type=Path)
     parser.add_argument("--camera-count", type=int, choices=(1, 3), default=3)
-    parser.add_argument("--camera-layout", choices=("forward", "backward", "fork"))
+    parser.add_argument("--camera-layout", choices=CAMERA_LAYOUTS)
     parser.add_argument(
         "--sampling", choices=("uniform", "balanced"), default="uniform"
     )
@@ -104,11 +105,12 @@ def main(argv: list[str] | None = None) -> pl.Trainer | None:
     source = Path(__file__).resolve().parents[3]
     statistics = OmegaConf.load(directory / "action_stats.yaml")
     audit = json.loads((directory / "audit.json").read_text())
+    audited = audit.get("camera_layout", "forward")
     layout = arguments.camera_layout or (
-        "fork" if arguments.camera_count == 1 else audit.get("camera_layout", "forward")
+        "fork" if arguments.camera_count == 1 else audited
     )
-    if (layout == "backward") != (audit.get("camera_layout") == "backward"):
-        msg = "backward cameras require a matching data audit"
+    if layout != audited and {layout, audited} - {"forward", "fork"}:
+        msg = f"{layout} cameras require a matching data audit, not {audited}"
         raise ValueError(msg)
     config_dir = (arguments.config_dir or source / "config").resolve()
     with initialize_config_dir(config_dir=str(config_dir), version_base=None):

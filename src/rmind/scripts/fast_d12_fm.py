@@ -23,14 +23,15 @@ import torch
 from pytorch_lightning.callbacks import Timer
 
 from rmind.scripts import prepare_d12_fm, train_d12_fm
-from rmind.scripts.d12_fm_config import BATCH_SIZE, FORK_ENTRY, PRESETS
+from rmind.scripts.d12_fm_config import BATCH_SIZE, CAMERA_LAYOUTS, FORK_ENTRY, PRESETS
 
 SOURCE = Path(__file__).resolve().parents[3]
 MODELS = Path("/nasa/team-space/nikita/ml1023/fast/models")
 
 
-def render_config(values: Path, output: Path) -> None:
-    """The repository's configuration with the dataset templates rendered for `values`."""
+def render_config(values: Path, cameras: tuple[str, ...], output: Path) -> None:
+    """The repository's configuration with the dataset templates rendered for `values` and
+    `cameras`."""
     shutil.copytree(
         SOURCE / "config",
         output,
@@ -46,6 +47,7 @@ def render_config(values: Path, output: Path) -> None:
             "--ignore-unknown-comments",
             "--strict",
             f"--data-values-file={values}",
+            f"--data-value-yaml=d12_sim.cameras={json.dumps(cameras)}",
         ],
         check=True,
         stdout=subprocess.DEVNULL,
@@ -70,6 +72,12 @@ def main() -> None:
         help="encode (and randomly augment) the images while training",
     )
     parser.add_argument("--augmented-copies", type=int, default=0)
+    parser.add_argument(
+        "--camera-layout",
+        choices=CAMERA_LAYOUTS,
+        default="forward",
+        help="the cameras the policy sees (`CAMERA_LAYOUTS`)",
+    )
     parser.add_argument(
         "--fork-entry",
         nargs="?",
@@ -128,10 +136,15 @@ def main() -> None:
         "init": str(arguments.init.resolve()) if arguments.init else None,
     }
 
-    render_config(dataset / "jobs.yaml", output / "config")
+    render_config(
+        dataset / "jobs.yaml",
+        CAMERA_LAYOUTS[arguments.camera_layout],
+        output / "config",
+    )
     prepare_d12_fm.main([
         f"--output={output}",
         f"--horizon={horizon}",
+        f"--camera-layout={arguments.camera_layout}",
         "--datamodule=palletjack/d12_fm_sim",
         f"--data-root={dataset / 'jobs'}",
         f"--config-dir={config}",
@@ -183,6 +196,7 @@ def main() -> None:
     trainer.save_checkpoint(output / "checkpoints/last.ckpt")
     timer = next(c for c in trainer.callbacks if isinstance(c, Timer))
     meta |= {
+        "cameras": audit["cameras"],
         "truck_look": audit["truck_look"],
         "mast": audit["mast"],
         "wandb": json.loads((output / "run.json").read_text())["url"],
