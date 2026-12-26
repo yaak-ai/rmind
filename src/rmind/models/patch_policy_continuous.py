@@ -646,8 +646,9 @@ class PatchPolicyContinuous(pl.LightningModule, LoadableFromArtifact):
         if target.shape != expected:
             message = f"action chunk shape {target.shape} != {expected}"
             raise ValueError(message)
-        normalized = (target - self.action_mean) / self.action_std
-        flattened = features.reshape(-1, features.shape[-1]).float()
+        labelled = target.isfinite().all(dim=(-2, -1))  # NaN: not the expert's action
+        normalized = ((target - self.action_mean) / self.action_std)[labelled]
+        flattened = features[labelled].float()
         loss_mask = None
         if self.fm_action_weights != (1.0,) * len(self.action_names):
             loss_mask = (
@@ -659,7 +660,7 @@ class PatchPolicyContinuous(pl.LightningModule, LoadableFromArtifact):
         loss, _ = self.fm_head.loss(
             flattened,
             None,
-            normalized.flatten(-2).reshape(flattened.shape[0], -1),
+            normalized.flatten(-2),
             mask=loss_mask,
         )
         metrics = {
@@ -673,17 +674,17 @@ class PatchPolicyContinuous(pl.LightningModule, LoadableFromArtifact):
                 )
                 errors = (prediction - target).abs()
                 metrics.update({
-                    "val/metric/chunk_l1": errors.mean(),
-                    "val/metric/chunk_l1_last": errors[:, -1].mean(),
+                    "val/metric/chunk_l1": errors.nanmean(),
+                    "val/metric/chunk_l1_last": errors[:, -1].nanmean(),
                     "val/metric/chunk_l1_near": errors[
                         :, :, : self.near_horizon
-                    ].mean(),
+                    ].nanmean(),
                     "val/metric/chunk_l1_near_last": errors[
                         :, -1, : self.near_horizon
-                    ].mean(),
+                    ].nanmean(),
                 })
                 for index, (_, name) in enumerate(self.action_names):
-                    metrics[f"val/metric/chunk_l1/{name}"] = errors[..., index].mean()
+                    metrics[f"val/metric/chunk_l1/{name}"] = errors[..., index].nanmean()
         self.log_dict(metrics, sync_dist=True, batch_size=features.shape[0])
         return {"loss": loss}
 

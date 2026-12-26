@@ -763,6 +763,10 @@ def episodes(
     are left out. A standing truck's speed is 0 in every other clip and `AT_REST` in the
     rest: the recorded sign tells where it is about to go, which no policy can know.
 
+    An action that is NaN is no label: a correction round's truck was driven by the policy
+    there, not by the expert. Clips without one wholly labelled chunk are left out; the loss
+    leaves out the other chunks (`PatchPolicyContinuous`).
+
     Raises:
         ValueError: if the job is too short for one episode.
     """
@@ -805,6 +809,17 @@ def episodes(
         starts = starts[fresh[rows].all(axis=1)]
         if not len(starts):
             message = "no clips on fresh frames remain"
+            raise ValueError(message)
+    labelled = np.isfinite(table.select(ACTIONS).to_numpy()).all(axis=1)
+    if not labelled.all():
+        if action_step is None:
+            message = "actions without a label need action_step"
+            raise ValueError(message)
+        rows = np.maximum(starts[:, None] + step * np.arange(episode_length), 0)
+        chunks = rows[..., None] + action_step * np.arange(horizon)
+        starts = starts[labelled[chunks].all(axis=-1).any(axis=-1)]
+        if not len(starts):
+            message = "no clips with labels remain"
             raise ValueError(message)
     if setdown_weight > 1:
         lowering = np.flatnonzero(table["fork1"].to_numpy() < -SETDOWN_LEVER)

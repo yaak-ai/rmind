@@ -63,10 +63,13 @@ def inspect_job(  # ruff: ignore[too-many-arguments]
     rows = builder(job_dir=job)
     samples = windower(frames=positioner(row_table=rows))
     actions = rows.select(ACTION_ORDER).to_numpy()
-    if not np.isfinite(actions).all():  # a null reads as NaN
+    meta = job / "sim_job.json"
+    corrections = meta.is_file() and "spells" in json.loads(meta.read_text())
+    labelled = np.isfinite(actions).all(axis=1)  # a null reads as NaN
+    if not labelled.all() and not corrections:
         msg = f"null or nonfinite actions in {job}"
         raise ValueError(msg)
-    if (job / "sim_job.json").is_file():
+    if meta.is_file():
         lost = lost_pictures(job, rows, cameras[0])
         if lost > MAX_LOST_PICTURES:
             msg = f"{job} lost {lost} pictures, at most {MAX_LOST_PICTURES} are allowed"
@@ -86,12 +89,13 @@ def inspect_job(  # ruff: ignore[too-many-arguments]
         "split": split,
         "frames": len(rows),
         "windows": len(samples),
+        "labelled_frames": int(labelled.sum()),
         "valid_height_frames": int(heights[:, 2].sum()),
         "height_fraction": float(heights[:, 2].mean()),
         "action_shape": list(samples["traction"].to_numpy().shape[1:]),
         "mcap_bytes": (job / MCAP_FILE).stat().st_size,
     }
-    return audit, actions
+    return audit, actions[labelled]
 
 
 def declared_mast_range(meta: Path) -> dict[str, tuple[float, float]]:
