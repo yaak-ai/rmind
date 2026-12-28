@@ -119,12 +119,12 @@ def configure_goal_heading(
         config.wandb.tags += ["fork_entry", f"fork_entry:{fork_entry}"]
 
 
-def configure_route_hint(config: DictConfig) -> None:
+def configure_route_hint(config: DictConfig, ahead: bool | float = True) -> None:
     """Add the route's next reversal and the current leg's direction (`rmind.data.d12.ROUTE_HINT`) as one more observation
     token, through the goals' `GoalAxis` with the heading as it is and the leg as its sixth value: call after
     `configure_goal_heading`."""
     with open_dict(config):
-        config.include_route_hint = True
+        config.include_route_hint = ahead
         embedding = deepcopy(config.relative_position_embedding)
         embedding._args_[0] = {**embedding._args_[0], "entry": True, "entry_flag": True}
         embedding._args_[1].in_features += 3

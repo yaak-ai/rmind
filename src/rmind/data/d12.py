@@ -87,6 +87,7 @@ import hashlib
 import itertools
 import json
 import os
+import zlib
 from collections import defaultdict
 from importlib.metadata import version
 from pathlib import Path
@@ -196,6 +197,10 @@ TOLD_PALLET_FILE: Final = "told_pallet.parquet"
 # reversals belong to the surrounding leg, a standstill to the leg that follows. On the last leg the pose and `shown` are 0.
 # Training reads it from the recorded drive, the evaluator from the planner's route (far_train/ROUTE_HINT_SPEC.md).
 ROUTE_HINT: Final = "relative_route_hint_m"
+# `include_route_hint` as a number: the pose is instead the one so many metres further along the current leg, or its end, and always
+# shown. A planner knows the pallet and the truck only roughly, the recorded drive ended exactly there: every leg is moved by a
+# constant drawn error, so that the hint leads around the walls and the cameras to the pallet.
+ROUTE_SD: Final = (0.1, 0.1, np.pi / 90)     # m, m, rad
 LEG_M: Final = 0.3
 JUMP_M: Final = 0.5    # m between two rows: the simulator placing the truck, no motion
 
@@ -403,7 +408,7 @@ def row_table(
     max_skew_s: float,
     include_fork_height: bool = False,
     include_wheel_angle: bool = False,
-    include_route_hint: bool = False,
+    include_route_hint: bool | float = False,
 ) -> pl.DataFrame:
     """One row per reference-camera frame: frame indices, signals, WORLD positions.
 
@@ -481,11 +486,15 @@ def row_table(
         meta = job_dir / "sim_job.json"
         job = json.loads(meta.read_text()) if meta.is_file() else {}
         switch = job.get("switch") and job["switch"] | {"epoch_ns": job["clock_offset_ns"] + job["start_ns"]}
-        table = table.with_columns(pl.Series(ROUTE_HINT, route_hint(table, switch)))
+        if switch:
+            switch["believed"] = job["belief"]["pallet"]
+        ahead = None if include_route_hint is True else include_route_hint
+        rng = np.random.default_rng(zlib.crc32(job_dir.name.encode()))
+        table = table.with_columns(pl.Series(ROUTE_HINT, route_hint(table, switch, ahead, rng)))
     return table
 
 
-def route_hint(table: pl.DataFrame, switch: dict | None = None) -> np.ndarray:  # ruff: ignore[too-many-locals]
+def route_hint(table: pl.DataFrame, switch: dict | None = None, ahead: float | None = None, rng: np.random.Generator | None = None) -> np.ndarray:  # ruff: ignore[too-many-locals]
     """`ROUTE_HINT` of every row of a whole job, (rows, 6). With a far pickup's pp `switch` (its sim_job.json's, the true and the
     believed pallet [x, y, yaw]): a reversal reached after the switch is shown to the rows before it where a planner on the believed
     pallet would put it, moved with the pallet from the true pose to the believed one."""
@@ -510,11 +519,17 @@ def route_hint(table: pl.DataFrame, switch: dict | None = None) -> np.ndarray:  
     for k, (start, end) in enumerate(itertools.pairwise(bounds)):
         rows = slice(start + 1, end + 1)
         hint[rows, 5] = first * (-1) ** k
-        if k < len(turns):
-            ex, ey, eh = np.full(end - start, x[end]), np.full(end - start, y[end]), np.full(end - start, np.radians(heading[end]))
-            if switch is not None and seconds[end] >= switch["t"]:
-                before = seconds[rows] < switch["t"]
-                ex[before], ey[before], eh[before] = believed_pose(x[end], y[end], np.radians(heading[end]), switch)
+        if k < len(turns) or ahead:
+            to = np.full(end - start, end)
+            if ahead:
+                driven = np.maximum.accumulate(path[rows] * hint[end, 5])
+                to = np.minimum(start + 1 + np.searchsorted(driven, driven + ahead), end)
+            ex, ey, eh = x[to], y[to], np.radians(heading[to])
+            if switch is not None:
+                before = (seconds[rows] < switch["t"]) & (seconds[to] >= switch["t"])
+                ex[before], ey[before], eh[before] = believed_pose(ex[before], ey[before], eh[before], switch)
+            if ahead:
+                ex, ey, eh = (v + e for v, e in zip((ex, ey, eh), rng.normal(0.0, ROUTE_SD), strict=True))
             dx, dy = ex - x[rows], ey - y[rows]
             angle = eh - np.radians(heading[rows])
             hint[rows, :5] = np.stack([cos[rows] * dx + sin[rows] * dy, cos[rows] * dy - sin[rows] * dx,
@@ -903,7 +918,7 @@ class D12RowTableBuilder:
         max_skew_s: float = 1.0,
         include_fork_height: bool = False,
         include_wheel_angle: bool = False,
-        include_route_hint: bool = False,
+        include_route_hint: bool | float = False,
         cache: Path | None = None,
     ) -> None:
         if reference not in cameras:

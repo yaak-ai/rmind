@@ -93,8 +93,12 @@ def main() -> None:
     )
     parser.add_argument(
         "--route-hint",
-        action="store_true",
-        help="the route's next reversal and the current leg's direction as an input (far_train/ROUTE_HINT_SPEC.md)",
+        nargs="?",
+        const=True,
+        type=float,
+        metavar="AHEAD_M",
+        help="the route's next reversal and the current leg's direction as an input (far_train/ROUTE_HINT_SPEC.md), or "
+        "where the route is this many metres further on",
     )
     parser.add_argument(
         "--ego-noise",
@@ -155,7 +159,7 @@ def main() -> None:
         f"--config-dir={config}",
         f"--table-cache={tables}",
         "+frame_repeat=3",
-        *(["+include_route_hint=true"] if arguments.route_hint else []),   # the same row tables as the training's
+        *([f"+include_route_hint={str(arguments.route_hint).lower()}"] if arguments.route_hint else []),   # the same row tables as the training's
     ])
     prepared = time.monotonic()
     audit = json.loads((output / "audit.json").read_text())
@@ -169,7 +173,7 @@ def main() -> None:
         "--goal-heading",
         *([f"--fork-entry={arguments.fork_entry}"] if arguments.fork_entry else []),
         *(["--wheel-angle"] if arguments.wheel_angle else []),
-        *(["--route-hint"] if arguments.route_hint else []),
+        *(["--route-hint", *([] if arguments.route_hint is True else [str(arguments.route_hint)])] if arguments.route_hint else []),
         *(["--ego-noise"] if arguments.ego_noise else []),
         f"--config-dir={config}",
         f"--table-cache={tables}",

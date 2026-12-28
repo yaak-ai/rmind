@@ -72,7 +72,10 @@ def main(argv: list[str] | None = None) -> pl.Trainer | None:
     )
     parser.add_argument(
         "--route-hint",
-        action="store_true",
+        nargs="?",
+        const=True,
+        type=float,
+        metavar="AHEAD_M",
         help="with --goal-heading: the route's next reversal and the current leg's direction (`rmind.data.d12.ROUTE_HINT`)",
     )
     parser.add_argument(
@@ -144,7 +147,7 @@ def main(argv: list[str] | None = None) -> pl.Trainer | None:
     if arguments.wheel_angle:
         configure_wheel_angle(config)
     if arguments.route_hint:
-        configure_route_hint(config)
+        configure_route_hint(config, arguments.route_hint)
     if arguments.ego_noise:
         configure_ego_noise(config)
     if "data_root" in audit:
